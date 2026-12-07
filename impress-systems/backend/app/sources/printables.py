@@ -3,9 +3,19 @@
 Endpoint: POST https://api.printables.com/graphql/
 Acesso:   consultas de pesquisa funcionam sem autenticação.
 Notas:    a introspeção do schema está fechada; os campos usados abaixo foram
-          confirmados por tentativa a 2026-12-07. A API não expõe o URL das
-          imagens, apenas o id/nome do ficheiro, por isso `image` fica a None
-          e a interface mostra um marcador.
+          confirmados por tentativa a 2026-12-07.
+
+Imagens de capa (verificado a 7/12/2026)
+----------------------------------------
+Cada resultado traz `image { filePath }`, um caminho relativo ao CDN
+(`media/prints/{id}/images/{imageId}_{uuid}/{ficheiro}`). O campo homólogo das
+listas de STL não existe (`filePath` é recusado em `STLType`), mas em
+`PrintImageType` está exposto — é o que permite mostrar a capa nos cartões.
+
+O ficheiro original pode ter vários MB, por isso usa-se a miniatura do próprio
+CDN: `…/thumbs/cover/800x800/{ext}/{ficheiro}` (~70 KB). O servidor só aceita
+um conjunto fixo de tamanhos e recusa nomes `.jpeg` no caminho da miniatura,
+por isso só os `.jpg`/`.png` são reduzidos; os restantes usam o original.
 
 Descarregamento (verificado a 7/12/2026)
 ----------------------------------------
@@ -36,6 +46,11 @@ MAX_LOOKUP = 40  # resultados pedidos antes de filtrar (a pesquisa também devol
 
 HEADERS = {"Origin": "https://www.printables.com", "Referer": "https://www.printables.com/"}
 
+# Servidor de imagens (o mesmo que a página do modelo usa).
+MEDIA_URL = "https://media.printables.com/"
+THUMB_SIZE = "800x800"
+THUMB_KINDS = ("jpg", "png")   # o CDN recusa `.jpeg` no caminho das miniaturas
+
 SEARCH_QUERY = """
 query Pesquisar($q: String!, $limit: Int!, $offset: Int!) {
   searchPrints2(query: $q, limit: $limit, offset: $offset) {
@@ -51,6 +66,7 @@ query Pesquisar($q: String!, $limit: Int!, $offset: Int!) {
       license { name abbreviation }
       user { id handle }
       tags { name }
+      image { filePath }
     }
   }
 }
@@ -76,6 +92,23 @@ mutation Ligacao($printId: ID!, $ids: [ID!]!, $ft: DownloadFileTypeEnum!) {
   }
 }
 """
+
+
+def _media_url(file_path: str | None) -> str | None:
+    """URL absoluto da imagem de capa a partir do `filePath` da API.
+
+    Sempre que o formato é `jpg` ou `png`, aponta-se para a miniatura 800×800 do
+    CDN (o original pode ter vários MB); nos restantes casos usa-se o ficheiro
+    tal como está.
+    """
+    path = (file_path or "").strip().lstrip("/")
+    if not path:
+        return None
+    folder, _, name = path.rpartition("/")
+    kind = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    if folder and kind in THUMB_KINDS:
+        return f"{MEDIA_URL}{folder}/thumbs/cover/{THUMB_SIZE}/{kind}/{name}"
+    return f"{MEDIA_URL}{path}"
 
 
 def _fold(text: str | None) -> str:
@@ -153,6 +186,7 @@ class Printables(Source):
                     id=print_id,
                     title=item.get("name") or "(sem título)",
                     url=f"https://www.printables.com/model/{print_id}-{slug}".rstrip("-"),
+                    image=_media_url((item.get("image") or {}).get("filePath")),
                     author=handle,
                     author_url=f"https://www.printables.com/@/{handle}" if handle else None,
                     license=license_info.get("abbreviation") or license_info.get("name"),

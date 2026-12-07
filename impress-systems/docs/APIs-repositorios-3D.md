@@ -77,10 +77,13 @@ Observações dos testes:
   os nomes.
 - O `license` devolve, por exemplo, `CC-BY-NC`, o que permite mostrar a licença
   ao utilizador, como o anteprojeto exige.
-- **Limitação encontrada:** o tipo `PrintImageType` expõe apenas `id`, `name` e
-  `order` — **não expõe o URL da imagem**. Não foi possível derivar o endereço
-  das imagens por tentativa (todas as combinações testadas devolveram 404). Por
-  isso a interface mostra uma miniatura com as iniciais do modelo.
+- **Imagens:** `PrintImageType` expõe `id`, `name`, `order` e `filePath` (os
+  outros nomes testados foram recusados). `filePath` é o caminho relativo ao CDN
+  (`media/prints/{id}/images/{imageId}_{uuid}/{ficheiro}`), que se junta a
+  `https://media.printables.com/`. Para o cartão usa-se a miniatura do CDN
+  (`…/thumbs/cover/800x800/{ext}/{ficheiro}`, ~70 KB em vez de vários MB); o
+  servidor só aceita tamanhos de uma lista fixa e recusa nomes `.jpeg` no
+  caminho, por isso esses casos usam o ficheiro original.
 - Os ficheiros STL aparecem em `stls { id name fileSize }`.
 
 ### 3.1 Descarregamento dos ficheiros

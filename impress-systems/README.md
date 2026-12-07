@@ -195,8 +195,10 @@ só, sem tocar na interface nem na pesquisa.
   nessa fonte (ver o documento das APIs).
 - A chave `MAKERWORLD_API_KEY` segue como `Bearer`, mas sem autorização da Bambu
   o serviço **ignora-a**: a pesquisa funciona de forma anónima.
-- A Printables não expõe o URL das imagens no schema GraphQL, pelo que os
-  cartões dessa fonte usam um marcador com as iniciais do modelo.
+- As capas vêm do campo `image { filePath }` de cada fonte e são carregadas do
+  CDN respetivo (na Printables usa-se a miniatura 800×800, porque o original
+  pode ter vários MB). Se um modelo não tiver imagem, o cartão mostra as
+  iniciais do título.
 - Thingiverse, MyMiniFactory e Cults3D estão implementados mas **não testados
   com chave válida**.
 - O visualizador lê **STL, 3MF e OBJ**. Os restantes formatos (`.step`, `.blend`,
