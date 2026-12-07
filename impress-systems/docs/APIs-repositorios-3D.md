@@ -26,16 +26,18 @@ formato da resposta para construir o adaptador correspondente.
 | Repositório | API | Autenticação | Pesquisa programática | Descarregar ficheiros | Situação no projeto |
 |---|---|---|---|---|---|
 | **Printables** | GraphQL pública (`api.printables.com/graphql/`) | Nenhuma para pesquisa | Sim | Só com conta / mutação própria | **Implementado e a funcionar** |
-| **MakerWorld** | Endpoints internos (`makerworld.com/api/v1/...`) | Nenhuma (anónimo) | Sim | Token de conta Bambu Lab | **Implementado e a funcionar** |
+| **MakerWorld** | Endpoints internos (`api.bambulab.com/v1/...`, `makerworld.com/api/v1/...`) | Nenhuma para pesquisar e ler | **Sim** (parâmetro `keyword`) | Token de conta Bambu Lab | **Implementado e a funcionar** (pesquisa e por ligação) |
 | **Thingiverse** | REST v2 oficial (`api.thingiverse.com`) | OAuth2 / token pessoal | Sim | Sim (com token) | Implementado; exige chave |
 | **MyMiniFactory** | REST v2 oficial (`myminifactory.com/api/v2`) | OAuth2 (client + token) | Sim | Sim (com token) | Implementado; exige chave |
 | **Cults3D** | GraphQL oficial (`cults3d.com/graphql`) | HTTP Basic (nickname + chave) | Sim | **Não** (por decisão da Cults) | Implementado; exige chave |
 | Thangs | Sem API pública estável | — | Não verificado | — | Não usado |
 | Sketchfab | REST público | Chave de API | Sim (modelos, não impressão) | Requer conta | Não usado (fora do âmbito) |
 
-**Conclusão prática:** só dois repositórios permitem pesquisa imediata sem
-registo. Os restantes são tecnicamente viáveis mas obrigam a criar conta de
-programador e a pedir credenciais — o que está previsto no `.env` do projeto.
+**Conclusão prática:** sem qualquer registo, a **Printables** e a **MakerWorld**
+permitem pesquisa por palavra-chave, e a MakerWorld ainda lê um modelo a partir
+da ligação (título, autor, licença, peso e tempo de impressão por perfil).
+As restantes são tecnicamente viáveis mas obrigam a criar conta de programador e
+a pedir credenciais — o que está previsto no `.env` do projeto.
 
 ---
 
@@ -87,27 +89,76 @@ Observações dos testes:
 ## 4. MakerWorld (Bambu Lab)
 
 - **Não existe API pública oficial.** Não há portal de programadores, chaves nem
-  quotas documentadas. A própria empresa não publica contrato de utilização para
-  terceiros.
-- O que existe são os **endpoints internos** que a aplicação web usa:
+  quotas documentadas; o acesso à API de parceiros é concedido caso a caso a
+  empresas. O que se usa aqui são os **endpoints internos** que a aplicação web e
+  a app Bambu Handy chamam.
 
 ```
-GET https://makerworld.com/api/v1/search-service/select/design?q=bench&page=1&limit=20
+GET https://api.bambulab.com/v1/search-service/search/design?keyword=…&limit=…&offset=…
 GET https://makerworld.com/api/v1/design-service/design/{id}?handle=en
-GET https://makerworld.com/api/v1/design-service/favorites/{collectionId}?handle=en
 ```
 
-Teste efetuado: a pesquisa com `?q=` devolveu `total: 10000` e uma lista `hits[]`.
-Cada `hit` inclui `id`, `title`, `slug`, `cover`, `likeCount`, `downloadCount`,
-`printCount`, `designCreator { name, handle, avatar }`, `createTime` e `nsfw`.
+### 4.1 Pesquisa por palavra-chave — a descoberta
+
+O primeiro caminho testado foi `makerworld.com/api/v1/search-service/select/design`.
+Usaram-se dez nomes de parâmetro (`q`, `search`, `query`, `name`, `title`, `word`,
+`k`, `kw`, `text`, `keyword`) com os valores `bench` e `vase`: a resposta foi
+**igual em todos os casos** (`total: 10000`, mesmo primeiro resultado). Esse
+endpoint devolve um catálogo genérico e ignora o termo.
+
+O mesmo serviço existe no domínio da conta Bambu Lab — `api.bambulab.com`, que
+serve o próprio site — e aí o caminho `/v1/search-service/search/design` com o
+parâmetro **`keyword`** faz pesquisa real:
+
+| Pedido | `total` | Primeiros resultados |
+|---|---|---|
+| `keyword=benchy` | 7 976 | "Benchy With Mini Benchy", "Long Benchy", "Benchy Original" |
+| `keyword=chair` | 4 024 | "Patio chair grass pad", "Chair cap adapter", "Chair plugs" |
+| `keyword=suporte telemóvel` | 3 096 | "Suporte multifunções para telemovel", "Phone Stand / Suporte Telemóvel" |
+| `keyword=engrenagem` | 29 | "ENGRENAGEM HELICOIDAL - 40 DENTES", "Engrenagens" |
+
+Notas dos testes:
+
+- `limit` (até 30) e `offset` funcionam; `sort`, `orderBy` e `sortBy` são
+  ignorados — a ordem é a relevância calculada pelo próprio serviço.
+- Espaços e acentos funcionam desde que o termo vá codificado (`urllib.parse.quote`).
+- Cada resultado traz `id`, `title`, `slug`, `cover`, `license`, `designCreator`,
+  `likeCount`, `downloadCount`, `printCount`, `createTime`, `nsfw` e
+  `is_printable` — tudo o que a interface mostra, sem pedidos adicionais.
+
+### 4.2 O caminho que não é usado
+
+A pesquisa do site é feita por `POST` com `{"keyword": …}` e responde
+`403 {"error":"CSRF error: missing_cookie"}`; o único cookie emitido é `__cf_bm`
+(Cloudflare). **Não se contorna essa proteção** — não é necessária para o que a
+aplicação faz e violaria o espírito dos termos de utilização.
+
+### 4.3 Detalhe e perfis de impressão (resolução por ligação)
+
+```
+GET https://makerworld.com/api/v1/design-service/design/{id}?handle=en
+```
+
+Devolve `title`, `coverUrl`, `designCreator`, `license`, contadores e
+`instances[]` (perfis de impressão) com `weight` em gramas, `prediction` em
+segundos, filamentos usados e `needAms`. É o que a aplicação mostra quando o
+utilizador cola a ligação de um modelo — peso e tempo por perfil, dados
+necessários à preparação da impressão.
+
+### 4.4 Chave de API
+
+A Bambu não emite chaves para a MakerWorld. O projeto guarda a chave em
+`MAKERWORLD_API_KEY` e envia-a como `Authorization: Bearer` em todos os pedidos
+à MakerWorld, para que, se o acesso de parceiro for concedido à conta, a
+aplicação passe a usá-lo sem alterações de código. Verificou-se que, sem
+autorização, o cabeçalho é **ignorado** pelo serviço (resultados idênticos com e
+sem chave); a pesquisa funciona por isso de forma anónima.
 
 Notas técnicas:
-
-- O parâmetro correto é **`q`**. Com `keyword` a resposta vem vazia
-  (`total: 0`) — erro fácil de cometer.
-- Pedidos `POST` são recusados com `403 CSRF error: missing_cookie`.
-- As páginas HTML do site estão atrás de Cloudflare, mas os endpoints JSON
-  `/api/v1/...` respondem a clientes normais.
+- As páginas HTML do site estão protegidas por Cloudflare (respostas `403`
+  "Just a moment…" intermitentes), mas os endpoints JSON `/api/v1/...`
+  respondem a clientes HTTP normais desde que se envie `Referer` e `Origin`
+  do próprio site.
 - O descarregamento dos ficheiros exige o **token de sessão de uma conta
   Bambu Lab**, o que não é adequado a uma aplicação escolar: deve remeter-se o
   utilizador para a página original.
@@ -115,9 +166,10 @@ Notas técnicas:
   podem mudar ou ser bloqueados sem aviso. O Impress Systems trata qualquer falha
   como erro dessa fonte, sem afetar as restantes.
 
-**Decisão para o projeto:** usar a pesquisa do MakerWorld apenas por ação do
-utilizador, com pedidos espaçados, sem recolha em massa de catálogo, e ligar
-sempre à página original — cumprindo o espírito dos termos de utilização.
+**Decisão para o projeto:** a MakerWorld entra como fonte de **pesquisa por
+palavra-chave** e de **resolução por ligação**, com cache local. Não se contorna
+a proteção CSRF, não se recolhe o catálogo e liga-se sempre à página original —
+cumprindo o espírito dos termos de utilização e evitando uma dependência frágil.
 
 ---
 
@@ -191,10 +243,11 @@ Pontos a incluir no capítulo de fundamentação do relatório:
 
 | Objetivo do anteprojeto | Estado |
 |---|---|
-| Pesquisar modelos em vários websites | **Feito** (Printables + MakerWorld; 3 fontes prontas a ativar com chave) |
+| Pesquisar modelos em vários websites | **Feito** (Printables e MakerWorld ativas; Thingiverse, MyMiniFactory e Cults3D prontas a ativar com chave) |
+| Abrir um modelo pela ligação | **Feito** (MakerWorld: metadados, peso e tempo por perfil) |
 | Apresentar origem, autor e licença | **Feito** |
-| Interface simples e clara | **Feito** (página web) |
-| Visualizar o modelo 3D | A fazer (visualizador STL/3MF) |
+| Interface simples e clara | **Feito** (aplicação desktop em Flet) |
+| Visualizar o modelo 3D | **Feito** (STL local, rotação/zoom, render por software) |
 | Escolher tipo de objeto e preparar impressão | A fazer (fatiamento) |
 | Importar e transferir modelos | A fazer (requer chaves e respeito pela licença) |
 | Abrir aplicação nativa (Bambu Studio, Cura…) | A fazer (`impress://` / URI scheme) |

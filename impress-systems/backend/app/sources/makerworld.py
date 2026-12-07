@@ -1,32 +1,37 @@
-"""MakerWorld (Bambu Lab) — API interna, não documentada.
+"""MakerWorld (Bambu Lab) — endpoints internos, não documentados.
 
-A MakerWorld NÃO publica API oficial nem programa de chaves. O que existe são os
-endpoints internos usados pela própria aplicação web e pela app Bambu Handy.
+A MakerWorld NÃO publica API oficial nem programa de chaves: o acesso
+documentado é reservado a parceiros. O que usamos aqui são os endpoints JSON
+que a própria aplicação web e a app Bambu Handy chamam.
 
-O que foi confirmado por testes (7/12/2026):
+Verificado a 7/12/2026:
 
-* ``GET /api/v1/design-service/design/{id}`` funciona **anonimamente** e devolve
-  título, capa, autor, licença, contadores e os perfis de impressão com peso de
-  filamento e tempo estimado. É esta a funcionalidade usada aqui.
-* ``GET /api/v1/search-service/select/design`` **ignora o termo de pesquisa**:
-  devolve sempre o mesmo catálogo genérico (``total: 10000``) qualquer que seja o
-  ``q``. Com ``keyword`` devolve zero resultados.
-* A pesquisa real faz-se por ``POST`` com ``{"keyword": ...}``, mas o servidor
-  responde ``403 CSRF error: missing_cookie`` e o cookie só é emitido para uma
-  sessão de browser. Não é possível, nem desejável, contornar essa proteção.
+* **Pesquisa** — ``GET https://api.bambulab.com/v1/search-service/search/design``
+  com ``keyword``, ``limit`` e ``offset``. Devolve ``total`` e ``hits`` já com
+  id, título, slug, capa, licença, autor, likes e downloads. Funciona sem
+  autenticação. O parâmetro tem de ser ``keyword``: com ``q`` a API devolve um
+  catálogo genérico (``total: 10000``) sempre igual, independentemente do termo.
+* **Detalhe** — ``GET https://makerworld.com/api/v1/design-service/design/{id}``
+  (também anónimo) acrescenta a descrição e os **perfis de impressão**, com peso
+  de filamento e tempo estimado. É esta a parte usada na resolução por ligação.
+* A pesquisa da página web usa ``POST`` com um cookie CSRF que só existe numa
+  sessão de browser; não é necessário nem desejável contornar essa proteção.
 
-Conclusão: a MakerWorld entra no Impress Systems como **fonte de resolução por
-ligação** (o utilizador cola o endereço de um modelo), e não como fonte de
-pesquisa por palavra-chave.
+A chave opcional ``MAKERWORLD_API_KEY`` é enviada como ``Bearer`` nos pedidos,
+para o caso de a Bambu passar a autorizar o acesso. Sem chave a aplicação
+funciona igual.
 """
 
 from __future__ import annotations
 
 import re
+import urllib.parse
 
+from ..config import settings
 from ..models import Model
 from .base import Source, SourceError, fetch_json
 
+SEARCH_URL = "https://api.bambulab.com/v1/search-service/search/design"
 DETAIL_URL = "https://makerworld.com/api/v1/design-service/design/{design_id}?handle=en"
 
 HEADERS = {
@@ -35,6 +40,7 @@ HEADERS = {
 }
 
 ID_PATTERN = re.compile(r"/models/(\d+)")
+MAX_LIMIT = 30
 
 
 class MakerWorld(Source):
@@ -42,17 +48,48 @@ class MakerWorld(Source):
     label = "MakerWorld"
     homepage = "https://makerworld.com"
     hosts = ("makerworld.com", "bambulab.com")
-    supports_keyword_search = False
     notes = (
-        "Sem API oficial. Pesquisa por palavra-chave exige sessão de browser (CSRF); "
-        "a aplicação resolve modelos por ligação e lê peso e tempo de impressão."
+        "API interna (sem documentação): pesquisa por palavra-chave e resolução "
+        "por ligação, com peso e tempo de impressão de cada perfil."
     )
 
     def search(self, query: str, limit: int) -> list[Model]:
-        raise SourceError(
-            "A pesquisa por palavra-chave na MakerWorld exige sessão de browser "
-            "(cookie CSRF) e não está disponível. Cola a ligação do modelo."
+        termo = urllib.parse.quote(query.strip())
+        count = max(1, min(int(limit), MAX_LIMIT))
+        data = fetch_json(
+            f"{SEARCH_URL}?keyword={termo}&limit={count}&offset=0",
+            headers=HEADERS,
+            api_key=settings.makerworld_api_key,
         )
+
+        hits = data.get("hits")
+        if hits is None:
+            raise SourceError("Resposta sem resultados (o endpoint pode ter mudado).")
+
+        results: list[Model] = []
+        for hit in hits:
+            design_id = hit.get("id")
+            if not design_id or hit.get("nsfw") or hit.get("is_printable") is False:
+                continue
+            creator = hit.get("designCreator") or {}
+            slug = hit.get("slug") or ""
+            handle = creator.get("handle") or creator.get("name")
+            results.append(
+                Model(
+                    source=self.key,
+                    id=str(design_id),
+                    title=hit.get("title") or hit.get("titleTranslated") or "(sem título)",
+                    url=f"https://makerworld.com/en/models/{design_id}-{slug}".rstrip("-"),
+                    image=hit.get("cover") or None,
+                    author=creator.get("name") or handle,
+                    author_url=f"https://makerworld.com/en/@{handle}" if handle else None,
+                    license=hit.get("license") or None,
+                    likes=hit.get("likeCount"),
+                    downloads=hit.get("downloadCount"),
+                    published=(hit.get("createTime") or "")[:10] or None,
+                )
+            )
+        return results
 
     def resolve(self, reference: str) -> dict:
         """Resolve uma ligação (ou id numérico) num modelo com perfis de impressão."""
@@ -67,12 +104,17 @@ class MakerWorld(Source):
                 "https://makerworld.com/en/models/1717122-statue-of-liberty"
             )
 
-        data = fetch_json(DETAIL_URL.format(design_id=design_id), headers=HEADERS)
+        data = fetch_json(
+            DETAIL_URL.format(design_id=design_id),
+            headers=HEADERS,
+            api_key=settings.makerworld_api_key,
+        )
         if "title" not in data:
             raise SourceError("Resposta sem dados do modelo (o endpoint pode ter mudado).")
 
         creator = data.get("designCreator") or {}
         slug = data.get("slug") or ""
+        handle = creator.get("handle")
 
         model = Model(
             source=self.key,
@@ -80,11 +122,8 @@ class MakerWorld(Source):
             title=data.get("title") or "(sem título)",
             url=f"https://makerworld.com/en/models/{design_id}-{slug}".rstrip("-"),
             image=data.get("coverUrl"),
-            author=creator.get("name") or creator.get("handle"),
-            author_url=(
-                f"https://makerworld.com/en/@user_{creator.get('uid')}"
-                if creator.get("uid") else None
-            ),
+            author=creator.get("name") or handle,
+            author_url=f"https://makerworld.com/en/@{handle}" if handle else None,
             license=data.get("license") or None,
             likes=data.get("likeCount"),
             downloads=data.get("downloadCount"),

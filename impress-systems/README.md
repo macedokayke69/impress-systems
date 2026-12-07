@@ -1,11 +1,17 @@
 # Impress Systems
 
 Aplicação para pesquisar modelos 3D prontos a imprimir em vários repositórios e
-enviá-los para impressão. Projeto da **PAP 2026/2027** — Curso Profissional de
-Técnico de Gestão e Programação de Sistemas Informáticos, AEPBS.
+visualizá-los antes de imprimir. Projeto da **PAP 2026/2027** — Curso Profissional
+de Técnico de Gestão e Programação de Sistemas Informáticos, AEPBS.
 
-Esta é a **primeira fase**: o motor de pesquisa multi-repositório e a interface
-de pesquisa. As restantes funções do anteprojeto estão no roadmap, no fim.
+A interface é uma **aplicação desktop em Flet** com duas vistas:
+
+- **Pesquisa** — procura modelos em vários repositórios ao mesmo tempo e mostra
+  autor, licença e ligação para a página original. Aceita também a **ligação**
+  de um modelo da MakerWorld e apresenta os seus perfis de impressão (peso e
+  tempo estimado).
+- **Visualizador 3D** — abre um ficheiro STL, roda e amplia a peça, com uma linha
+  de informação (triângulos, dimensões em mm e volume em cm³).
 
 ## Como correr
 
@@ -18,14 +24,65 @@ python -m venv .venv
 # source .venv/bin/activate # Linux/macOS
 
 pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000
+python run.py
 ```
 
-Abrir <http://localhost:8000>.
+`python run.py` é o arranque recomendado: se o Flet só estiver instalado no
+ambiente virtual da pasta, ele repete o arranque com esse Python. Em alternativa:
+`python -m app.ui.app`.
 
-Sem qualquer chave configurada a pesquisa já funciona: **Printables** e
-**MakerWorld** não exigem autenticação. Para ativar as restantes fontes, copiar
-`.env.example` para `.env` e preencher as chaves.
+Sem qualquer chave a pesquisa já funciona sobre a **Printables** e a
+**MakerWorld**. Para ativar as outras fontes, copiar `.env.example` para `.env` e
+preencher as chaves.
+
+A API HTTP é opcional e serve para testes e para uma futura versão móvel (não se
+abre com `python app/main.py`; é um módulo FastAPI):
+
+```bash
+uvicorn app.main:app --port 8000
+```
+
+## Funcionalidades
+
+### Pesquisa
+
+Pesquisa em paralelo em todos os repositórios. Um serviço em baixo não impede os
+outros de responder; cada fonte aparece com o seu estado:
+
+| Estado | Significado |
+|---|---|
+| `ok` | respondeu, com contagem e tempo |
+| `limited` | fonte que só permite resolução por ligação (nenhuma nesta versão) |
+| `not_configured` | falta a chave de API no `.env` |
+| `error` | falhou, com a mensagem respetiva |
+
+As pesquisas ficam em cache durante `IMPRESS_CACHE_SECONDS` (300 s por omissão):
+repetir uma pesquisa é instantâneo e poupa os limites de cada serviço. O tempo
+mostrado é o do pedido real.
+
+### Abrir um modelo pela ligação
+
+Com a ligação de um modelo da MakerWorld (`…/en/models/1717122-…`) a aplicação lê
+o título, o autor, a licença, a descrição e **todos os perfis de impressão**, com
+peso de filamento em gramas e tempo estimado — a informação que faltava para
+planear a impressão. Sem chave; com a chave `MAKERWORLD_API_KEY` os pedidos
+seguem autenticados, caso a Bambu autorize o acesso.
+
+### Visualizador 3D
+
+O desenho é feito por **software próprio**, sem GPU nem bibliotecas 3D
+(`pillow` para rasterizar):
+
+1. leitura do STL (binário e ASCII);
+2. normalização dos vértices para a origem;
+3. medição da peça para a enquadrar na vista;
+4. rotação (arrasto) e zoom (roda do rato ou cursor), com projeção em perspetiva;
+5. ordenação dos triângulos por profundidade (algoritmo do pintor);
+6. sombreado plano com luz difusa e desenho dos polígonos.
+
+Durante o arrasto usa-se uma pré-visualização rápida (~15 ms para 4 800
+triângulos); ao largar, redesenta-se em resolução dupla com suavização.
+Medições feitas: 120 000 triângulos → ~75 ms em modo rápido, ~426 ms em modo final.
 
 ## Chaves de API
 
@@ -34,11 +91,12 @@ Sem qualquer chave configurada a pesquisa já funciona: **Printables** e
 | Thingiverse | <https://www.thingiverse.com/apps/create> | `THINGIVERSE_TOKEN` |
 | MyMiniFactory | <https://www.myminifactory.com/settings/developer/application> | `MYMINIFACTORY_TOKEN` |
 | Cults3D | <https://cults3d.com/en/api/keys> | `CULTS3D_USERNAME`, `CULTS3D_KEY` |
+| MakerWorld | A Bambu não emite chaves públicas | `MAKERWORLD_API_KEY` (opcional) |
 
 O estudo de cada API (endpoints, autenticação, limites e implicações legais)
 está em [`docs/APIs-repositorios-3D.md`](docs/APIs-repositorios-3D.md).
 
-## API HTTP
+## API HTTP (opcional)
 
 | Método | Rota | Descrição |
 |---|---|---|
@@ -46,63 +104,36 @@ está em [`docs/APIs-repositorios-3D.md`](docs/APIs-repositorios-3D.md).
 | GET | `/api/sources` | Fontes disponíveis e se estão configuradas |
 | GET | `/api/sources/{key}` | Detalhe de uma fonte |
 | GET | `/api/search?q=&limit=&sources=` | Pesquisa agregada |
-
-Exemplo:
+| GET | `/api/model?url=` | Modelo a partir da ligação (MakerWorld) |
 
 ```bash
 curl "http://localhost:8000/api/search?q=suporte%20telemovel&limit=8"
+curl "http://localhost:8000/api/model?url=https://makerworld.com/en/models/1717122-statue-of-liberty"
 ```
-
-Resposta (resumida):
-
-```json
-{
-  "query": "suporte telemovel",
-  "count": 16,
-  "took_ms": 940,
-  "results": [
-    {
-      "source": "makerworld",
-      "id": "3742684",
-      "title": "Phone Stand",
-      "url": "https://makerworld.com/en/models/3742684-phone-stand",
-      "image": "https://makerworld.bblmw.com/...",
-      "author": "greg.stl",
-      "license": null,
-      "likes": 981,
-      "downloads": 2370
-    }
-  ],
-  "sources": [
-    { "key": "printables", "status": "ok", "count": 8, "took_ms": 410, "error": null },
-    { "key": "thingiverse", "status": "not_configured", "count": 0, "error": null }
-  ]
-}
-```
-
-O bloco `sources` é intencional: mostra ao utilizador (e ao júri) o que
-respondeu, o que falhou e porquê. Uma fonte em baixo não impede as outras de
-devolver resultados.
 
 ## Estrutura
 
 ```
 impress-systems/
 ├── backend/
+│   ├── run.py             # arranque num comando (python run.py)
 │   ├── app/
-│   │   ├── main.py          # rotas FastAPI
+│   │   ├── ui/app.py        # aplicação Flet (pesquisa + visualizador)
+│   │   ├── viewer/          # leitura de STL e renderizador 3D
+│   │   │   ├── stl.py
+│   │   │   └── render.py
+│   │   ├── main.py          # API HTTP opcional
 │   │   ├── search.py        # pesquisa em paralelo + agregação
 │   │   ├── models.py        # modelo normalizado (Model)
 │   │   ├── config.py        # .env e definições
 │   │   └── sources/         # um adaptador por repositório
-│   │       ├── base.py      # interface + cliente HTTP
+│   │       ├── base.py      # interface, cliente HTTP e estados
 │   │       ├── printables.py
 │   │       ├── makerworld.py
 │   │       ├── thingiverse.py
 │   │       ├── myminifactory.py
 │   │       └── cults3d.py
 │   └── requirements.txt
-├── frontend/                # página servida pela própria API
 ├── docs/                    # investigação das APIs
 └── .env.example
 ```
@@ -114,19 +145,25 @@ só, sem tocar na interface nem na pesquisa.
 
 ## Limitações conhecidas
 
-- A Printables não expõe o URL das imagens no seu schema GraphQL, pelo que os
+- **A MakerWorld usa endpoints internos, não documentados** (pesquisa por
+  palavra-chave e por ligação). Podem mudar sem aviso; uma falha fica isolada
+  nessa fonte (ver o documento das APIs).
+- A chave `MAKERWORLD_API_KEY` segue como `Bearer`, mas sem autorização da Bambu
+  o serviço **ignora-a**: a pesquisa funciona de forma anónima.
+- A Printables não expõe o URL das imagens no schema GraphQL, pelo que os
   cartões dessa fonte usam um marcador com as iniciais do modelo.
-- Os endpoints do MakerWorld não são documentados e podem deixar de funcionar
-  sem aviso.
 - Thingiverse, MyMiniFactory e Cults3D estão implementados mas **não testados
-  com chave válida** (não tenho credenciais).
-- Descarregar ficheiros 3D não está implementado: depende de autenticação e da
-  licença de cada modelo.
+  com chave válida**.
+- O visualizador lê apenas **STL**. 3MF e OBJ ainda não são suportados.
+- O renderizador é por software: modelos com centenas de milhares de triângulos
+  ficam lentos ao arrastar (a pré-visualização usa uma amostra dos triângulos).
+- Descarregar ficheiros 3D dos repositórios não está implementado: depende de
+  autenticação e da licença de cada modelo.
 
 ## Roadmap (a partir do anteprojeto)
 
-1. Visualizador 3D de STL/3MF no browser.
-2. Preparação de impressão: escolha de material, altura de camada, suportes.
+1. Abrir 3MF e OBJ no visualizador.
+2. Preparação de impressão: material, altura de camada, suportes.
 3. Fatiamento com PrusaSlicer/CuraEngine em linha de comandos → G-code.
 4. Envio para a impressora via OctoPrint/Moonraker.
 5. Abrir a aplicação nativa do utilizador (`bambu://`, `prusaslicer://`).

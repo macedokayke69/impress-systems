@@ -1,7 +1,7 @@
 """Configuração central do Impress Systems.
 
 Lê variáveis de ambiente (e um ficheiro .env na raiz do projeto, se existir).
-Nenhuma chave é obrigatória: sem chaves a aplicação funciona apenas com os
+Nenhuma chave é obrigatória: sem chaves a aplicação funciona com os
 repositórios de acesso público (Printables e MakerWorld).
 """
 
@@ -47,6 +47,15 @@ class Settings:
     # Cults3D - https://cults3d.com/en/api/keys
     cults3d_username: str = os.getenv("CULTS3D_USERNAME", "").strip()
     cults3d_key: str = os.getenv("CULTS3D_KEY", "").strip()
+
+    # MakerWorld — a pesquisa pública funciona sem chave; esta chave (se
+    # existir) segue como Bearer nos pedidos, para o caso de a Bambu autorizar
+    # o acesso à API oficial de parceiros.
+    makerworld_api_key: str = os.getenv("MAKERWORLD_API_KEY", "").strip()
+
+    # Cache das pesquisas, em segundos (0 desliga). Evita repetir pedidos
+    # iguais e poupa os limites dos serviços.
+    cache_seconds: float = float(os.getenv("IMPRESS_CACHE_SECONDS", "300"))
 
     # Fonte ativa por omissão (lista separada por vírgulas; vazio = todas).
     default_sources: str = os.getenv("IMPRESS_SOURCES", "").strip()

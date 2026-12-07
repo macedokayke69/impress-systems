@@ -31,10 +31,13 @@ def fetch_json(
     headers: dict[str, str] | None = None,
     payload: dict | None = None,
     method: str | None = None,
+    api_key: str | None = None,
 ) -> dict:
     """GET/POST JSON com tratamento de erros uniforme."""
     body = json.dumps(payload).encode("utf-8") if payload is not None else None
     all_headers = {"User-Agent": settings.user_agent, **DEFAULT_HEADERS, **(headers or {})}
+    if api_key:
+        all_headers.setdefault("Authorization", f"Bearer {api_key}")
     if body is not None:
         all_headers["Content-Type"] = "application/json"
 
@@ -94,7 +97,8 @@ class Source:
             "homepage": self.homepage,
             "configured": self.configured(),
             "supports_keyword_search": self.supports_keyword_search,
-            "can_resolve": hasattr(self, "resolve"),
+            "needs_key": type(self).configured is not Source.configured,
+            "can_resolve": type(self).resolve is not Source.resolve,
             "notes": self.notes,
         }
 
