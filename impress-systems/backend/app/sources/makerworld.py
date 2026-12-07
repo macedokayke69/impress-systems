@@ -48,6 +48,7 @@ class MakerWorld(Source):
     label = "MakerWorld"
     homepage = "https://makerworld.com"
     hosts = ("makerworld.com", "bambulab.com")
+    supports_download = False
     notes = (
         "API interna (sem documentação): pesquisa por palavra-chave e resolução "
         "por ligação, com peso e tempo de impressão de cada perfil."
@@ -90,6 +91,19 @@ class MakerWorld(Source):
                 )
             )
         return results
+
+    def files(self, model_id: str) -> list[dict]:
+        """A MakerWorld só entrega ficheiros a sessões autenticadas.
+
+        Verificado a 7/12/2026: o endpoint de download de um perfil devolve
+        ``403 {"code":1,"error":"Please log in to download models."}``. Sem uma
+        conta Bambu Lab com o modelo na biblioteca não há forma legítima de
+        obter os ficheiros; a interface desativa o botão e remete para o browser.
+        """
+        raise SourceError(
+            "A MakerWorld exige sessão iniciada (conta Bambu Lab) para descarregar "
+            "ficheiros. Usa «Abrir no browser» e descarrega aí."
+        )
 
     def resolve(self, reference: str) -> dict:
         """Resolve uma ligação (ou id numérico) num modelo com perfis de impressão."""

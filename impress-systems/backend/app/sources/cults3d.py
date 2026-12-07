@@ -52,6 +52,7 @@ class Cults3D(Source):
     label = "Cults3D"
     homepage = "https://cults3d.com"
     notes = "GraphQL oficial com HTTP Basic (nickname + chave de API)."
+    supports_download = False
 
     def configured(self) -> bool:
         return bool(settings.cults3d_username and settings.cults3d_key)
@@ -80,6 +81,13 @@ class Cults3D(Source):
             raise SourceError(f"Erro HTTP {error.code}.") from None
         except urllib.error.URLError as error:
             raise SourceError(f"Falha de rede: {error.reason}") from None
+
+    def files(self, model_id: str) -> list[dict]:
+        """A API da Cults3D não dá acesso aos ficheiros 3D, só a metadados."""
+        raise SourceError(
+            "A API da Cults3D não disponibiliza os ficheiros 3D: o descarregamento "
+            "tem de ser feito na página do modelo."
+        )
 
     def search(self, query: str, limit: int) -> list[Model]:
         if not self.configured():

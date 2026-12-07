@@ -1,8 +1,10 @@
 """Aplicação desktop do Impress Systems, feita em Flet.
 
 Duas vistas:
-  * Pesquisa — procura modelos em vários repositórios ao mesmo tempo.
-  * Visualizador 3D — abre um ficheiro STL local e deixa rodar/ampliar a peça.
+  * Pesquisa — procura modelos em vários repositórios ao mesmo tempo e
+    descarrega os STL para o computador, abrindo-os logo no visualizador.
+  * Visualizador 3D — abre um ficheiro STL (do disco ou descarregado) e deixa
+    rodar e ampliar a peça.
 
 O motor de pesquisa e o renderizador são importados diretamente do backend, por
 isso a aplicação corre como um único processo, sem servidor à parte.
@@ -11,37 +13,54 @@ isso a aplicação corre como um único processo, sem servidor à parte.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 # Permite abrir este ficheiro diretamente (`python app/ui/app.py`).
 if __package__ in (None, ""):
     import sys
-    from pathlib import Path
+    from pathlib import Path as _Path
 
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
     __package__ = "app.ui"
 
 import flet as ft
 
-from ..search import resolve_url, search_all
+from ..downloads import download, download_folder, human_size
+from ..search import files_for, resolve_url, search_all
 from ..sources import SOURCES, SourceError
-from ..viewer import StlError, View, load_stl, render, to_png
+from ..viewer import StlError, View, load_stl, load_stl_bytes, render, to_png
 
 # ---------- paleta ----------
 
-BG = "#0e1117"
-SURFACE = "#161b24"
-SURFACE_2 = "#1d2530"
-BORDER = "#263041"
-TEXT = "#e6edf5"
-MUTED = "#8d9bb0"
+BG = "#0a0e15"
+SURFACE = "#121924"
+SURFACE_2 = "#18212e"
+SURFACE_3 = "#1f2a39"
+BORDER = "#232f3f"
+BORDER_HOVER = "#33475f"
+TEXT = "#e9eff8"
+MUTED = "#8798af"
 ACCENT = "#5eead4"
-ACCENT_DARK = "#0f766e"
-WARN = "#fbbf24"
+ACCENT_SOFT = "#113634"
+ACCENT_DARK = "#1f8f83"
+WARN = "#f5c451"
 ERROR = "#f87171"
 
 SOURCE_ORDER = ["printables", "makerworld", "thingiverse", "myminifactory", "cults3d"]
-VIEWER_SIZE = 540
-DRAG_SIZE = 380  # menor durante o arrasto, para responder depressa
+SOURCE_COLOR = {
+    "printables": "#fb7a3a",
+    "makerworld": "#2dd4bf",
+    "thingiverse": "#3b82f6",
+    "myminifactory": "#f59e0b",
+    "cults3d": "#f87171",
+}
+
+VIEWER_SIZE = 520
+DRAG_SIZE = 380          # menor durante o arrasto, para responder depressa
+MAX_FILE_DOWNLOADS = 6   # por modelo, para não encher o disco por engano
+
+
+# ---------- utilitários ----------
 
 
 def _initials(title: str) -> str:
@@ -81,18 +100,39 @@ def _format_time(minutes: int | None) -> str:
     return f"{hours} h {rest:02d} min" if hours else f"{rest} min"
 
 
+def _license_color(license: str | None) -> str:
+    """Cor do marcador de licença: verde para domínio público, amarelo se restritiva."""
+    text = (license or "").lower()
+    if not text:
+        return MUTED
+    if "public domain" in text or "cc0" in text:
+        return ACCENT
+    if "noncommercial" in text or " nc" in text or "-nc" in text or "personal" in text:
+        return WARN
+    return "#8fb8ff"
+
+
+def _dot(color: str, size: int = 6) -> ft.Control:
+    return ft.Container(width=size, height=size, bgcolor=color, border_radius=size)
+
+
 class ImpressApp:
     """Estado e interface da aplicação."""
 
     def __init__(self, page: ft.Page) -> None:
         self.page = page
         self.launcher = ft.UrlLauncher()
-        self.picker = ft.FilePicker(on_result=self.on_file_picked)
+        self.picker = ft.FilePicker()
         page.services.append(self.launcher)
         page.services.append(self.picker)
 
         self.active_sources: set[str] = set()
-        self.chips: dict[str, ft.Chip] = {}
+        self.pills: dict[str, dict] = {}
+        self.picking = False
+        self.downloading = False
+        self._download_button: ft.Control | None = None
+        self._nav_index = 0
+        self.nav_items: list[dict] = []
 
         # --- pesquisa ---
         self.query_field = ft.TextField(
@@ -100,6 +140,7 @@ class ImpressApp:
             autofocus=True,
             expand=True,
             color=TEXT,
+            text_size=13,
             border={
                 ft.ControlState.DEFAULT: ft.OutlineInputBorder(side=ft.BorderSide(1, BORDER)),
                 ft.ControlState.FOCUSED: ft.OutlineInputBorder(side=ft.BorderSide(1, ACCENT_DARK)),
@@ -116,19 +157,18 @@ class ImpressApp:
         self.status_row = ft.Row(wrap=True, spacing=8)
         self.grid = ft.GridView(
             max_extent=268,
-            child_aspect_ratio=0.72,
+            child_aspect_ratio=0.78,
             spacing=14,
             run_spacing=14,
             padding=0,
             expand=True,
         )
-        self.empty = ft.Container(
-            visible=True,
-            padding=40,
-            alignment=ft.Alignment.CENTER,
-            content=ft.Text(
-                "Pesquisa um modelo para começar.", color=MUTED, size=14
-            ),
+        self.empty = ft.Container(visible=True, padding=40, alignment=ft.Alignment.CENTER)
+
+        # --- descarregamentos ---
+        self.dl_text = ft.Text("", size=11, color=ACCENT, visible=False)
+        self.dl_bar = ft.ProgressBar(
+            visible=False, color=ACCENT, bgcolor=SURFACE_2, bar_height=4, border_radius=4
         )
 
         # --- abrir um modelo pela ligação (MakerWorld) ---
@@ -154,103 +194,248 @@ class ImpressApp:
         # --- visualizador ---
         self.mesh = None
         self.view = View()
-        # Container, e n\u00e3o Image: a imagem s\u00f3 existe depois de haver um modelo
-        # desenhado, e ft.Image exige sempre um src.
+        self.canvas_placeholder = ft.Column(
+            spacing=10,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            alignment=ft.MainAxisAlignment.CENTER,
+            controls=[
+                ft.Container(
+                    width=56,
+                    height=56,
+                    border_radius=28,
+                    bgcolor=SURFACE_2,
+                    alignment=ft.Alignment.CENTER,
+                    content=ft.Icon(ft.Icons.VIEW_IN_AR, size=26, color=MUTED),
+                ),
+                ft.Text("Abre um STL para começar", size=13, color=TEXT),
+                ft.Text(
+                    "Ou descarrega um modelo na pesquisa — abre aqui automaticamente.",
+                    size=11,
+                    color=MUTED,
+                    text_align=ft.TextAlign.CENTER,
+                ),
+            ],
+        )
         self.canvas = ft.Container(
             width=VIEWER_SIZE,
             height=VIEWER_SIZE,
             bgcolor=SURFACE,
             border=ft.Border.all(1, BORDER),
-            border_radius=10,
+            border_radius=16,
             alignment=ft.Alignment.CENTER,
-            content=ft.Text("Abre um ficheiro STL para ver o modelo.", color=MUTED, size=13),
+            content=self.canvas_placeholder,
         )
-        self.viewer_info = ft.Text(
-            "Nenhum modelo carregado.", size=12, color=MUTED
+        self.dims_text = ft.Text("", size=10, color=TEXT)
+        self.dims_overlay = ft.Container(
+            visible=False,
+            left=14,
+            bottom=14,
+            bgcolor="#0a0e15cc",
+            border=ft.Border.all(1, BORDER),
+            border_radius=10,
+            padding=10,
+            content=ft.Row(spacing=8, controls=[_dot(ACCENT), self.dims_text]),
         )
+        self.viewer_info = ft.Text("Nenhum modelo carregado.", size=11, color=MUTED)
         self.wireframe = ft.Switch(
-            label="Arame", value=False, on_change=self.on_wireframe
+            label="Arame",
+            value=False,
+            active_color=ACCENT,
+            on_change=self.on_wireframe,
         )
         self.zoom = ft.Slider(
-            min=0.4, max=2.5, value=1.0, divisions=21, label="{value}", on_change=self.on_zoom
+            min=0.4,
+            max=2.5,
+            value=1.0,
+            divisions=21,
+            active_color=ACCENT,
+            thumb_color=ACCENT,
+            expand=True,
+            on_change=self.on_zoom,
         )
+        self.zoom_label = ft.Text("100%", size=11, color=MUTED, width=44)
 
         self.body = ft.Container(expand=True)
-        self.rail = ft.NavigationRail(
-            selected_index=0,
-            label_type=ft.NavigationRailLabelType.ALL,
-            bgcolor=SURFACE,
-            indicator_color="#134e4a",
-            destinations=[
-                ft.NavigationRailDestination(
-                    icon=ft.Icons.SEARCH, selected_icon=ft.Icons.SEARCH, label="Pesquisa"
-                ),
-                ft.NavigationRailDestination(
-                    icon=ft.Icons.VIEW_IN_AR,
-                    selected_icon=ft.Icons.VIEW_IN_AR,
-                    label="Visualizador 3D",
-                ),
-            ],
-            on_change=self.on_navigate,
-        )
+        self.search_page = self._search_view()
+        self.viewer_page = self._viewer_view()
 
     # ---------- montagem ----------
 
     def start(self) -> None:
-        self._build_chips()
-        self.body.content = self._search_view()
+        self._build_source_pills()
+        self._set_nav(0)
+        self.body.content = self.search_page
         self.page.add(
             ft.Row(
-                controls=[
-                    self.rail,
-                    ft.VerticalDivider(width=1, color=BORDER),
-                    self.body,
-                ],
+                controls=[self._sidebar(), self.body],
                 expand=True,
                 spacing=0,
             )
         )
 
-    def _build_chips(self) -> None:
-        ordered = [SOURCES[k] for k in SOURCE_ORDER if k in SOURCES]
-        for source in ordered:
-            chip = ft.Chip(
-                label=source.label,
-                selected=False,
-                tooltip=source.notes,
-                on_click=self.on_chip_click,
-            )
-            chip.data = source.key
-            self.chips[source.key] = chip
+    def _nav_item(self, index: int, icon, label: str) -> ft.Container:
+        icon_control = ft.Icon(icon, size=18, color=MUTED)
+        text_control = ft.Text(label, size=13, color=MUTED)
+        container = ft.Container(
+            data=index,
+            on_click=self.on_nav_click,
+            border_radius=10,
+            padding=12,
+            content=ft.Row(spacing=10, controls=[icon_control, text_control]),
+        )
+        self.nav_items.append(
+            {"container": container, "icon": icon_control, "text": text_control}
+        )
+        return container
 
-    def _chips_row(self) -> ft.Row:
-        return ft.Row(controls=list(self.chips.values()), wrap=True, spacing=8)
+    def _sidebar(self) -> ft.Control:
+        brand = ft.Row(
+            spacing=10,
+            controls=[
+                ft.Container(
+                    width=38,
+                    height=38,
+                    border_radius=11,
+                    bgcolor=ACCENT,
+                    alignment=ft.Alignment.CENTER,
+                    content=ft.Icon(ft.Icons.VIEW_IN_AR, size=20, color=BG),
+                ),
+                ft.Column(
+                    spacing=0,
+                    controls=[
+                        ft.Text("Impress", size=15, weight=ft.FontWeight.BOLD, color=TEXT),
+                        ft.Text("Systems", size=15, weight=ft.FontWeight.BOLD, color=ACCENT),
+                    ],
+                ),
+            ],
+        )
 
-    def _search_view(self) -> ft.Control:
         return ft.Container(
-            expand=True,
-            padding=28,
+            width=212,
+            bgcolor=SURFACE,
+            padding=18,
             content=ft.Column(
                 expand=True,
-                spacing=16,
+                spacing=18,
                 controls=[
+                    brand,
                     ft.Column(
-                        spacing=4,
+                        spacing=6,
                         controls=[
-                            ft.Text("Pesquisa de modelos 3D", size=22, weight=ft.FontWeight.BOLD, color=TEXT),
-                            ft.Text(
-                                "Vários repositórios ao mesmo tempo, com autor e licença de cada modelo.",
-                                size=13,
-                                color=MUTED,
-                            ),
+                            self._nav_item(0, ft.Icons.SEARCH, "Pesquisa"),
+                            self._nav_item(1, ft.Icons.VIEW_IN_AR, "Visualizador 3D"),
                         ],
                     ),
-                    ft.Row(spacing=10, controls=[self.query_field, self.search_button]),
-                    self._chips_row(),
+                    ft.Container(expand=True),
+                    ft.Column(
+                        spacing=6,
+                        controls=[
+                            ft.Row(spacing=6, controls=[_dot(ACCENT), ft.Text(
+                                "Printables + MakerWorld", size=9, color=MUTED
+                            )]),
+                            ft.Text("PAP 2026/2027 · AEPBS", size=9, color=MUTED),
+                        ],
+                    ),
+                ],
+            ),
+        )
+
+    def _set_nav(self, index: int) -> None:
+        self._nav_index = index
+        for position, item in enumerate(self.nav_items):
+            active = position == index
+            item["container"].bgcolor = ACCENT_SOFT if active else None
+            item["icon"].color = ACCENT if active else MUTED
+            item["text"].color = TEXT if active else MUTED
+            item["text"].weight = ft.FontWeight.W_600 if active else ft.FontWeight.W_400
+
+    def on_nav_click(self, event) -> None:
+        index = int(getattr(event.control, "data", 0) or 0)
+        self.body.content = self.search_page if index == 0 else self.viewer_page
+        self._set_nav(index)
+        self.page.update()
+
+    def _section_title(self, title: str, subtitle: str, eyebrow: str) -> ft.Control:
+        return ft.Column(
+            spacing=4,
+            controls=[
+                ft.Row(
+                    spacing=8,
+                    controls=[
+                        ft.Text(eyebrow.upper(), size=10, color=ACCENT),
+                        ft.Container(width=22, height=1, bgcolor=BORDER),
+                    ],
+                ),
+                ft.Text(title, size=24, weight=ft.FontWeight.BOLD, color=TEXT),
+                ft.Text(subtitle, size=12, color=MUTED),
+            ],
+        )
+
+    def _search_view(self) -> ft.Control:
+        search_bar = ft.Container(
+            bgcolor=SURFACE,
+            border=ft.Border.all(1, BORDER),
+            border_radius=14,
+            padding=8,
+            content=ft.Row(
+                spacing=10,
+                controls=[
+                    ft.Container(
+                        width=34,
+                        height=34,
+                        border_radius=9,
+                        bgcolor=SURFACE_2,
+                        alignment=ft.Alignment.CENTER,
+                        content=ft.Icon(ft.Icons.SEARCH, size=17, color=MUTED),
+                    ),
+                    self.query_field,
+                    self.search_button,
+                ],
+            ),
+        )
+
+        link_bar = ft.Container(
+            bgcolor=SURFACE,
+            border=ft.Border.all(1, BORDER),
+            border_radius=12,
+            padding=6,
+            content=ft.Row(
+                spacing=8,
+                controls=[
+                    ft.Container(width=28, height=28, border_radius=8, bgcolor=SURFACE_2,
+                                 alignment=ft.Alignment.CENTER,
+                                 content=ft.Icon(ft.Icons.LINK, size=15, color=MUTED)),
+                    self.link_field,
+                    self.link_button,
+                    self.link_progress,
+                ],
+            ),
+        )
+
+        return ft.Container(
+            expand=True,
+            padding=26,
+            content=ft.Column(
+                expand=True,
+                spacing=14,
+                controls=[
+                    self._section_title(
+                        "Pesquisa de modelos 3D",
+                        "Vários repositórios ao mesmo tempo, com autor, licença e descarregamento.",
+                        "Pesquisa",
+                    ),
+                    search_bar,
+                    self._pills_row(),
                     ft.Row(spacing=10, controls=[self.progress, self.hint]),
                     self.status_row,
-                    ft.Text("Ou abre um modelo pela ligação:", size=11, color=MUTED),
-                    ft.Row(spacing=10, controls=[self.link_field, self.link_button, self.link_progress]),
+                    ft.Column(spacing=4, controls=[self.dl_text, self.dl_bar]),
+                    ft.Row(
+                        spacing=10,
+                        controls=[
+                            ft.Text("Abrir pela ligação:", size=10, color=MUTED),
+                            link_bar,
+                        ],
+                    ),
                     self.link_panel,
                     self.grid,
                     self.empty,
@@ -259,76 +444,170 @@ class ImpressApp:
         )
 
     def _viewer_view(self) -> ft.Control:
-        return ft.Container(
-            expand=True,
-            padding=28,
-            content=ft.Column(
-                expand=True,
-                spacing=14,
+        toolbar = ft.Row(
+            spacing=10,
+            wrap=True,
+            controls=[
+                ft.FilledButton(
+                    content="Abrir STL", icon=ft.Icons.FOLDER_OPEN, on_click=self.on_pick_file
+                ),
+                ft.OutlinedButton(
+                    content="Repor vista", icon=ft.Icons.RESTART_ALT, on_click=self.on_reset_view
+                ),
+                self.wireframe,
+            ],
+        )
+
+        zoom_bar = ft.Container(
+            bgcolor=SURFACE,
+            border=ft.Border.all(1, BORDER),
+            border_radius=12,
+            padding=6,
+            content=ft.Row(
+                spacing=4,
                 controls=[
-                    ft.Column(
-                        spacing=4,
-                        controls=[
-                            ft.Text("Visualizador 3D", size=22, weight=ft.FontWeight.BOLD, color=TEXT),
-                            ft.Text(
-                                "Abre um ficheiro STL e arrasta para rodar. Usa a roda do rato ou o "
-                                "cursor abaixo para ampliar.",
-                                size=13,
-                                color=MUTED,
-                            ),
-                        ],
+                    ft.IconButton(
+                        icon=ft.Icons.REMOVE,
+                        tooltip="Reduzir",
+                        data=-1,
+                        on_click=self.on_zoom_step,
                     ),
-                    ft.Row(
-                        spacing=10,
-                        controls=[
-                            ft.FilledButton(
-                                content="Abrir STL",
-                                icon=ft.Icons.FOLDER_OPEN,
-                                on_click=self.on_pick_file,
-                            ),
-                            ft.OutlinedButton(
-                                content="Repor vista",
-                                icon=ft.Icons.RESTART_ALT,
-                                on_click=self.on_reset_view,
-                            ),
-                            self.wireframe,
-                        ],
-                    ),
-                    ft.GestureDetector(
-                        drag_interval=35,
-                        on_pan_update=self.on_drag,
-                        on_pan_end=self.on_drag_end,
-                        on_scroll=self.on_scroll,
-                        content=self.canvas,
-                    ),
-                    ft.Text("Zoom", size=11, color=MUTED),
                     self.zoom,
-                    self.viewer_info,
+                    ft.IconButton(
+                        icon=ft.Icons.ADD,
+                        tooltip="Ampliar",
+                        data=1,
+                        on_click=self.on_zoom_step,
+                    ),
+                    self.zoom_label,
                 ],
             ),
         )
 
-    # ---------- navegação ----------
+        return ft.Container(
+            expand=True,
+            padding=26,
+            content=ft.Column(
+                expand=True,
+                spacing=14,
+                controls=[
+                    self._section_title(
+                        "Visualizador 3D",
+                        "Arrasta para rodar, usa a roda do rato para ampliar. O desenho é feito "
+                        "por software próprio, sem GPU.",
+                        "Visualizador",
+                    ),
+                    toolbar,
+                    ft.Row(
+                        spacing=18,
+                        vertical_alignment=ft.CrossAxisAlignment.START,
+                        controls=[
+                            ft.GestureDetector(
+                                drag_interval=35,
+                                on_pan_update=self.on_drag,
+                                on_pan_end=self.on_drag_end,
+                                on_scroll=self.on_scroll,
+                                content=ft.Stack(
+                                    width=VIEWER_SIZE,
+                                    height=VIEWER_SIZE,
+                                    controls=[self.canvas, self.dims_overlay],
+                                ),
+                            ),
+                            ft.Column(
+                                spacing=12,
+                                expand=True,
+                                controls=[
+                                    zoom_bar,
+                                    ft.Container(
+                                        bgcolor=SURFACE,
+                                        border=ft.Border.all(1, BORDER),
+                                        border_radius=12,
+                                        padding=12,
+                                        content=ft.Column(
+                                            spacing=6,
+                                            controls=[
+                                                ft.Text("Modelo", size=10, color=ACCENT),
+                                                self.viewer_info,
+                                            ],
+                                        ),
+                                    ),
+                                    ft.Container(
+                                        bgcolor=SURFACE,
+                                        border=ft.Border.all(1, BORDER),
+                                        border_radius=12,
+                                        padding=12,
+                                        content=ft.Column(
+                                            spacing=4,
+                                            controls=[
+                                                ft.Text("Como usar", size=10, color=ACCENT),
+                                                ft.Text(
+                                                    "Arrasta para rodar · roda do rato para ampliar · "
+                                                    "«Arame» mostra a malha.",
+                                                    size=11,
+                                                    color=MUTED,
+                                                ),
+                                            ],
+                                        ),
+                                    ),
+                                ],
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+        )
 
-    def on_navigate(self, event) -> None:
-        index = int(getattr(event.control, "selected_index", 0) or 0)
-        self.body.content = self._search_view() if index == 0 else self._viewer_view()
-        self.page.update()
+    # ---------- fontes ----------
 
-    # ---------- pesquisa ----------
+    def _build_source_pills(self) -> None:
+        for key in SOURCE_ORDER:
+            source = SOURCES.get(key)
+            if source is None:
+                continue
+            color = SOURCE_COLOR.get(key, MUTED)
+            dot = _dot(color, 7)
+            label = ft.Text(source.label, size=11, color=MUTED)
+            container = ft.Container(
+                data=key,
+                on_click=self.on_source_toggle,
+                tooltip=source.notes,
+                bgcolor=SURFACE,
+                border=ft.Border.all(1, BORDER),
+                border_radius=20,
+                padding=10,
+                content=ft.Row(spacing=7, controls=[dot, label]),
+            )
+            self.pills[key] = {"container": container, "dot": dot, "label": label}
 
-    async def on_chip_click(self, event) -> None:
-        chip = event.control
-        key = str(chip.data)
-        chip.selected = not chip.selected
-        if chip.selected:
-            self.active_sources.add(key)
-        else:
+    def _pills_row(self) -> ft.Row:
+        return ft.Row(controls=[pill["container"] for pill in self.pills.values()],
+                      wrap=True, spacing=8)
+
+    async def on_source_toggle(self, event) -> None:
+        key = str(getattr(event.control, "data", "") or "")
+        if not key:
+            return
+        if key in self.active_sources:
             self.active_sources.discard(key)
-        chip.update()
+            active = False
+        else:
+            self.active_sources.add(key)
+            active = True
+
+        pill = self.pills.get(key)
+        if pill:
+            color = SOURCE_COLOR.get(key, ACCENT)
+            pill["container"].bgcolor = ACCENT_SOFT if active else SURFACE
+            pill["container"].border = ft.Border.all(1, ACCENT_DARK if active else BORDER)
+            pill["label"].color = TEXT if active else MUTED
+            pill["dot"].bgcolor = color if active else MUTED
+            self.page.update()
+
         query = (self.query_field.value or "").strip()
         if len(query) >= 2:
             await self._search(query)
+
+    # ---------- pesquisa ----------
 
     async def on_search(self, event=None) -> None:
         query = (self.query_field.value or "").strip()
@@ -346,15 +625,12 @@ class ImpressApp:
 
         keys = sorted(self.active_sources) or None
         try:
-            data = await asyncio.to_thread(
-                search_all, query, limit=12, source_keys=keys
-            )
+            data = await asyncio.to_thread(search_all, query, limit=12, source_keys=keys)
         except Exception as error:  # falha inesperada: mostra e continua
             self.progress.visible = False
             self.search_button.disabled = False
             self.hint.value = ""
-            self.empty.visible = True
-            self.empty.content = ft.Text(f"Erro na pesquisa: {error}", color=ERROR)
+            self._show_empty(f"Erro na pesquisa: {error}", error=True)
             self.page.update()
             return
 
@@ -368,81 +644,140 @@ class ImpressApp:
         if data["count"]:
             self.hint.value = f"{data['count']} resultados em {data['took_ms']} ms"
             if data.get("cached"):
-                self.hint.value += " (cache)"
+                self.hint.value += " · cache"
+            self.empty.visible = False
         else:
             self.hint.value = f"Sem resultados para “{query}”."
-        self.empty.visible = data["count"] == 0
-        self.empty.content = ft.Text(
-            "Nenhum repositório respondeu. Verifica a ligação à Internet.",
-            color=MUTED,
-            size=14,
-        )
+            self._show_empty("Nenhum repositório devolveu modelos para este termo.")
         self.progress.visible = False
         self.search_button.disabled = False
         self.page.update()
+
+    def _show_empty(self, message: str, error: bool = False) -> None:
+        self.empty.visible = True
+        self.empty.content = ft.Column(
+            spacing=10,
+            alignment=ft.MainAxisAlignment.CENTER,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[
+                ft.Container(
+                    width=54,
+                    height=54,
+                    border_radius=27,
+                    bgcolor=SURFACE_2,
+                    alignment=ft.Alignment.CENTER,
+                    content=ft.Icon(
+                        ft.Icons.INFO_OUTLINE, size=24, color=ERROR if error else MUTED
+                    ),
+                ),
+                ft.Text(message, size=13, color=ERROR if error else TEXT,
+                        text_align=ft.TextAlign.CENTER),
+                ft.Text("Tenta outra palavra ou ativa mais fontes em cima.",
+                        size=11, color=MUTED),
+            ],
+        )
 
     def _render_status(self, data: dict) -> None:
         badges: list[ft.Control] = []
         for report in data["sources"]:
             status = report["status"]
             if status == "ok":
-                color, text = ACCENT, f"{report['label']}: {report['count']} · {report['took_ms']} ms"
+                color = ACCENT
+                text = f"{report['label']}: {report['count']} · {report['took_ms']} ms"
             elif status == "limited":
-                color, text = WARN, f"{report['label']}: só por ligação"
+                color = WARN
+                text = f"{report['label']}: só por ligação"
             elif status == "not_configured":
-                color, text = WARN, f"{report['label']}: falta chave"
+                color = WARN
+                text = f"{report['label']}: falta chave"
             else:
-                color, text = ERROR, f"{report['label']}: {(report['error'] or 'erro')[:60]}"
+                color = ERROR
+                text = f"{report['label']}: {(report['error'] or 'erro')[:60]}"
 
             badges.append(
                 ft.Container(
                     bgcolor=SURFACE,
-                    border=ft.Border.all(1, color),
                     border_radius=20,
                     padding=8,
-                    content=ft.Text(text, size=10, color=color),
+                    content=ft.Row(spacing=6, controls=[
+                        _dot(color, 6),
+                        ft.Text(text, size=10, color=color),
+                    ]),
                 )
             )
         self.status_row.controls = badges
 
-    def _card(self, model: dict, label: str) -> ft.Control:
+    # ---------- cartões ----------
+
+    def _thumbnail(self, model: dict) -> ft.Control:
         if model.get("image"):
-            thumb: ft.Control = ft.Image(
+            return ft.Image(
                 src=model["image"],
                 fit=ft.BoxFit.COVER,
-                height=136,
+                height=132,
                 border_radius=10,
             )
-        else:
-            thumb = ft.Container(
-                height=136,
-                bgcolor=SURFACE_2,
-                alignment=ft.Alignment.CENTER,
-                border_radius=10,
-                content=ft.Text(
-                    _initials(model["title"]),
-                    size=22,
-                    weight=ft.FontWeight.BOLD,
-                    color="#3f4d63",
-                ),
-            )
+        return ft.Container(
+            height=132,
+            bgcolor=SURFACE_2,
+            alignment=ft.Alignment.CENTER,
+            border_radius=10,
+            content=ft.Text(
+                _initials(model["title"]),
+                size=24,
+                weight=ft.FontWeight.BOLD,
+                color=BORDER_HOVER,
+            ),
+        )
 
-        details = [f"por {model['author']}" if model.get("author") else None]
+    def _download_hint(self, source_key: str) -> str:
+        source = SOURCES.get(source_key)
+        if source is None:
+            return "Fonte desconhecida."
+        if not source.supports_download:
+            if source_key == "makerworld":
+                return "A MakerWorld exige sessão iniciada no browser."
+            return f"A API da {source.label} não dá acesso aos ficheiros."
+        if not source.configured():
+            return f"Falta a chave de API da {source.label} (.env)."
+        return "Descarregar STL"
+
+    def _card(self, model: dict, label: str) -> ft.Control:
+        color = SOURCE_COLOR.get(model["source"], MUTED)
+        can_download = bool(
+            SOURCES.get(model["source"])
+            and SOURCES[model["source"]].supports_download
+            and SOURCES[model["source"]].configured()
+        )
+
+        facts = [f"por {model['author']}" if model.get("author") else label]
         if model.get("downloads"):
-            details.append(f"{model['downloads']} downloads")
-        meta = " · ".join(part for part in details if part) or label
+            facts.append(f"{model['downloads']} downloads")
+
+        download_button = ft.IconButton(
+            icon=ft.Icons.FILE_DOWNLOAD,
+            tooltip=self._download_hint(model["source"]),
+            disabled=not can_download,
+            data={
+                "source": model["source"],
+                "id": model["id"],
+                "title": model["title"],
+            },
+            on_click=self.on_download,
+        )
 
         return ft.Container(
             bgcolor=SURFACE,
             border=ft.Border.all(1, BORDER),
-            border_radius=12,
+            border_radius=14,
             padding=10,
             data=model["url"],
             on_click=self.on_card_click,
+            on_hover=self.on_card_hover,
             content=ft.Column(
-                spacing=8,
+                spacing=7,
                 controls=[
-                    thumb,
+                    self._thumbnail(model),
                     ft.Text(
                         model["title"],
                         size=12,
@@ -451,24 +786,141 @@ class ImpressApp:
                         max_lines=2,
                         overflow=ft.TextOverflow.ELLIPSIS,
                     ),
-                    ft.Text(meta, size=10, color=MUTED, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
                     ft.Text(
-                        model.get("license") or "licença não indicada",
-                        size=9,
+                        " · ".join(facts),
+                        size=10,
                         color=MUTED,
                         max_lines=1,
                         overflow=ft.TextOverflow.ELLIPSIS,
                     ),
-                    ft.Text(f"{label} · abrir ↗", size=10, color=ACCENT),
+                    ft.Row(
+                        spacing=4,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[
+                            _dot(color, 6),
+                            ft.Text(label, size=9, color=color),
+                            ft.Text("·", size=9, color=BORDER_HOVER),
+                            ft.Text(
+                                model.get("license") or "licença não indicada",
+                                size=9,
+                                color=_license_color(model.get("license")),
+                                max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS,
+                                expand=True,
+                            ),
+                        ],
+                    ),
+                    ft.Row(
+                        spacing=0,
+                        controls=[
+                            ft.Text("Abrir página ↗", size=10, color=ACCENT, expand=True),
+                            download_button,
+                        ],
+                    ),
                 ],
             ),
         )
 
+    def on_card_hover(self, event) -> None:
+        card = event.control
+        hovered = str(getattr(event, "data", "")).lower() == "true"
+        card.border = ft.Border.all(1, BORDER_HOVER if hovered else BORDER)
+        card.bgcolor = SURFACE_2 if hovered else SURFACE
+        try:
+            card.update()
+        except Exception:  # durante o fecho da janela a página pode já não existir
+            pass
+
     async def on_card_click(self, event) -> None:
-        """Abre a p\u00e1gina original do modelo no browser do utilizador."""
+        """Abre a página original do modelo no browser do utilizador."""
         url = str(getattr(event.control, "data", "") or "")
         if url:
             await self.launcher.launch_url(url)
+
+    # ---------- descarregamento ----------
+
+    def _reset_download_ui(self) -> None:
+        self.downloading = False
+        self.dl_bar.visible = False
+        self.dl_bar.value = None
+        self.dl_text.visible = False
+        self.dl_text.value = ""
+        if self._download_button is not None:
+            self._download_button.disabled = False
+            self._download_button = None
+        self.page.update()
+
+    async def on_download(self, event) -> None:
+        data = getattr(event.control, "data", None) or {}
+        source_key = str(data.get("source") or "")
+        model_id = str(data.get("id") or "")
+        title = str(data.get("title") or "modelo")
+        if not source_key or not model_id or self.downloading:
+            return
+
+        self.downloading = True
+        self._download_button = event.control
+        event.control.disabled = True
+        self.dl_text.visible = True
+        self.dl_text.value = f"A procurar ficheiros de “{title}”…"
+        self.dl_bar.visible = True
+        self.dl_bar.value = None
+        self.page.update()
+
+        try:
+            files = await asyncio.to_thread(files_for, source_key, model_id)
+        except SourceError as error:
+            self._reset_download_ui()
+            self._notify(str(error))
+            return
+        except Exception as error:
+            self._reset_download_ui()
+            self._notify(f"Erro ao procurar ficheiros: {error}")
+            return
+
+        if not files:
+            self._reset_download_ui()
+            self._notify("Este modelo não tem ficheiros para descarregar.")
+            return
+
+        if len(files) > MAX_FILE_DOWNLOADS:
+            files = files[:MAX_FILE_DOWNLOADS]
+
+        referer = SOURCES[source_key].homepage if source_key in SOURCES else None
+        saved: list[Path] = []
+        failures: list[str] = []
+        for index, item in enumerate(files, start=1):
+            size = f" ({human_size(item.get('size'))})" if item.get("size") else ""
+            self.dl_text.value = f"{index}/{len(files)} · {item['name']}{size}"
+            self.page.update()
+            try:
+                path = await asyncio.to_thread(
+                    download, item["url"], item["name"], referer=referer
+                )
+                saved.append(path)
+            except SourceError as error:
+                failures.append(f"{item['name']}: {error}")
+            except Exception as error:
+                failures.append(f"{item['name']}: {error}")
+
+        self._reset_download_ui()
+
+        if saved:
+            message = (
+                f"{len(saved)} ficheiro(s) guardados em {download_folder()}"
+            )
+            if failures:
+                message += f" · {len(failures)} falharam"
+            self._notify(message)
+
+            stl = next((path for path in saved if path.suffix.lower() == ".stl"), None)
+            if stl is not None:
+                await self._open_file(str(stl), None, stl.name)
+                self.body.content = self.viewer_page
+                self._set_nav(1)
+                self.page.update()
+        else:
+            self._notify(failures[0] if failures else "Não foi possível descarregar.")
 
     # ---------- resolução por ligação ----------
 
@@ -509,13 +961,13 @@ class ImpressApp:
             width=64,
             height=64,
             bgcolor=SURFACE_2,
-            border_radius=8,
+            border_radius=10,
             alignment=ft.Alignment.CENTER,
-            content=ft.Text(_initials(model["title"]), size=16, color="#3f4d63"),
+            content=ft.Text(_initials(model["title"]), size=16, color=BORDER_HOVER),
         )
         if model.get("image"):
             thumb = ft.Image(
-                src=model["image"], width=64, height=64, fit=ft.BoxFit.COVER, border_radius=8
+                src=model["image"], width=64, height=64, fit=ft.BoxFit.COVER, border_radius=10
             )
 
         facts = [
@@ -540,7 +992,9 @@ class ImpressApp:
                         " · ".join(
                             part
                             for part in (
-                                f"{profile['weight_g']:.0f} g" if profile["weight_g"] is not None else None,
+                                f"{profile['weight_g']:.0f} g"
+                                if profile["weight_g"] is not None
+                                else None,
                                 _format_time(profile["time_min"]),
                                 "AMS" if profile.get("needs_ams") else None,
                             )
@@ -554,6 +1008,11 @@ class ImpressApp:
             )
             for profile in profiles[:6]
         ]
+
+        can_download = bool(
+            SOURCES.get(data["source"])
+            and SOURCES[data["source"]].supports_download
+        )
 
         body: list[ft.Control] = [
             ft.Row(
@@ -578,6 +1037,17 @@ class ImpressApp:
                                 color=MUTED,
                             ),
                         ],
+                    ),
+                    ft.IconButton(
+                        icon=ft.Icons.FILE_DOWNLOAD,
+                        tooltip=self._download_hint(data["source"]),
+                        disabled=not can_download,
+                        data={
+                            "source": data["source"],
+                            "id": model["id"],
+                            "title": model["title"],
+                        },
+                        on_click=self.on_download,
                     ),
                     ft.TextButton(
                         content="Abrir no browser",
@@ -610,12 +1080,14 @@ class ImpressApp:
             )
             body.extend(rows)
         else:
-            body.append(ft.Text("Este modelo não tem perfis de impressão.", size=11, color=MUTED))
+            body.append(
+                ft.Text("Este modelo não tem perfis de impressão.", size=11, color=MUTED)
+            )
 
         return ft.Container(
             bgcolor=SURFACE,
             border=ft.Border.all(1, ACCENT_DARK),
-            border_radius=12,
+            border_radius=14,
             padding=14,
             content=ft.Column(spacing=8, controls=body),
         )
@@ -623,31 +1095,66 @@ class ImpressApp:
     # ---------- visualizador ----------
 
     async def on_pick_file(self, event=None) -> None:
-        await self.picker.pick_files(
-            dialog_title="Abrir modelo 3D",
-            allowed_extensions=["stl"],
-            allow_multiple=False,
-        )
+        """Abre o seletor nativo e carrega o STL escolhido.
 
-    async def on_file_picked(self, event) -> None:
-        files = getattr(event, "files", None) or []
+        `FilePicker.pick_files()` **devolve** a seleção; o evento `on_result` só
+        é emitido pela ação `PickFiles`, por isso o resultado é tratado aqui.
+        Como numa plataforma nativa o caminho pode vir a `None`, pede-se também
+        o conteúdo do ficheiro (`with_data=True`) como alternativa.
+        """
+        if self.picking:
+            return
+        self.picking = True
+        try:
+            files = await self.picker.pick_files(
+                dialog_title="Abrir modelo 3D",
+                file_type=ft.FilePickerFileType.CUSTOM,
+                allowed_extensions=["stl"],
+                allow_multiple=False,
+                with_data=True,
+            )
+        except Exception as error:
+            self._notify(f"Não foi possível abrir o seletor de ficheiros: {error}")
+            return
+        finally:
+            self.picking = False
+
         if not files:
             return
-        path = files[0].path
-        if not path:
-            return
+        chosen = files[0]
+        await self._open_file(chosen.path, getattr(chosen, "bytes", None), chosen.name)
 
+    async def _open_file(
+        self, path: str | None, data: bytes | None, name: str
+    ) -> None:
+        """Lê um STL (do disco ou dos bytes devolvidos pelo seletor) e desenha-o."""
         try:
-            mesh = await asyncio.to_thread(load_stl, path)
+            if path:
+                mesh = await asyncio.to_thread(load_stl, path)
+            elif data:
+                mesh = await asyncio.to_thread(load_stl_bytes, data, name)
+            else:
+                self._notify(
+                    "O seletor não devolveu o conteúdo nem o caminho do ficheiro."
+                )
+                return
         except StlError as error:
-            self._notify(f"Não foi possível ler o ficheiro: {error}")
+            self._notify(f"Não foi possível ler “{name}”: {error}")
+            return
+        except Exception as error:
+            self._notify(f"Erro ao abrir “{name}”: {error}")
             return
 
+        self._show_mesh(mesh)
+
+    def _show_mesh(self, mesh) -> None:
         self.mesh = mesh
         self.view = View()
         self.zoom.value = 1.0
+        self.zoom_label.value = "100%"
         self._describe()
         self._redraw("final")
+        self.page.update()
 
     def _describe(self) -> None:
         mesh = self.mesh
@@ -655,10 +1162,12 @@ class ImpressApp:
             return
         width, depth, height = mesh.size
         volume = mesh.volume_mm3() / 1000.0
-        self.viewer_info.value = (
-            f"{mesh.name} · {mesh.triangle_count} triângulos · "
+        triangles = f"{mesh.triangle_count:,}".replace(",", " ")
+        self.viewer_info.value = f"{mesh.name} · {triangles} triângulos"
+        self.dims_text.value = (
             f"{width:.1f} × {depth:.1f} × {height:.1f} mm · {volume:.1f} cm³"
         )
+        self.dims_overlay.visible = True
 
     def _redraw(self, quality: str) -> None:
         if self.mesh is None:
@@ -670,8 +1179,9 @@ class ImpressApp:
             width=VIEWER_SIZE,
             height=VIEWER_SIZE,
             fit=ft.BoxFit.CONTAIN,
-            border_radius=10,
+            border_radius=16,
         )
+        self.canvas_placeholder.visible = False
         self.page.update()
 
     async def on_drag(self, event) -> None:
@@ -695,16 +1205,23 @@ class ImpressApp:
         if not delta:
             return
         factor = 1.1 if delta > 0 else 1 / 1.1
-        value = max(0.4, min(2.5, self.view.zoom * factor))
+        self._apply_zoom(self.view.zoom * factor, quality="fast")
+
+    async def on_zoom_step(self, event) -> None:
+        step = int(getattr(event.control, "data", 0) or 0)
+        self._apply_zoom(self.view.zoom * (1.15 if step > 0 else 1 / 1.15))
+
+    def _apply_zoom(self, value: float, quality: str = "final") -> None:
+        value = max(0.4, min(2.5, value))
         self.view.zoom = value
         self.zoom.value = value
-        self._redraw("fast")
+        self.zoom_label.value = f"{value * 100:.0f}%"
+        self._redraw(quality)
 
     async def on_zoom(self, event) -> None:
         if self.mesh is None:
             return
-        self.view.zoom = float(self.zoom.value or 1.0)
-        self._redraw("final")
+        self._apply_zoom(float(self.zoom.value or 1.0))
 
     async def on_wireframe(self, event) -> None:
         self.view.wireframe = bool(self.wireframe.value)
@@ -712,22 +1229,32 @@ class ImpressApp:
 
     async def on_reset_view(self, event=None) -> None:
         self.view = View(wireframe=self.view.wireframe)
-        self.zoom.value = 1.0
-        self._redraw("final")
+        self._apply_zoom(1.0)
+        if self.mesh is None:
+            self.page.update()
 
     # ---------- utilidades ----------
 
     def _notify(self, message: str) -> None:
-        self.page.show_dialog(ft.SnackBar(content=ft.Text(message)))
+        self.page.show_dialog(
+            ft.SnackBar(
+                content=ft.Text(message, size=12, color=TEXT),
+                bgcolor=SURFACE_3,
+                width=560,
+            )
+        )
 
 
 def main(page: ft.Page) -> None:
     page.title = "Impress Systems"
     page.theme_mode = ft.ThemeMode.DARK
+    page.theme = ft.Theme(color_scheme_seed=ACCENT, use_material3=True)
     page.bgcolor = BG
     page.padding = 0
-    page.window.width = 1200
-    page.window.height = 860
+    page.window.width = 1280
+    page.window.height = 880
+    page.window.min_width = 1080
+    page.window.min_height = 760
 
     ImpressApp(page).start()
 

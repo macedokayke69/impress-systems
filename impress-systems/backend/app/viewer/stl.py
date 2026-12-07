@@ -73,12 +73,19 @@ class Mesh:
 
 
 def load_stl(path: str | Path) -> Mesh:
-    """Lê um STL e devolve um Mesh com os triângulos e a caixa envolvente."""
+    """Lê um STL do disco e devolve um Mesh com os triângulos e a caixa envolvente."""
     file_path = Path(path)
     if not file_path.is_file():
         raise StlError(f"Ficheiro não encontrado: {file_path}")
+    return load_stl_bytes(file_path.read_bytes(), file_path.name)
 
-    data = file_path.read_bytes()
+
+def load_stl_bytes(data: bytes, name: str = "modelo.stl") -> Mesh:
+    """Lê um STL já em memória.
+
+    É o que permite abrir um ficheiro escolhido pelo seletor quando a plataforma
+    só devolve o conteúdo (`bytes`) e não o caminho no disco.
+    """
     if len(data) < 96:
         raise StlError("O ficheiro é demasiado pequeno para ser um STL.")
 
@@ -91,7 +98,7 @@ def load_stl(path: str | Path) -> Mesh:
     zs = [v[2] for tri in triangles for v in tri]
 
     return Mesh(
-        name=file_path.name,
+        name=name or "modelo.stl",
         triangles=triangles,
         minimum=(min(xs), min(ys), min(zs)),
         maximum=(max(xs), max(ys), max(zs)),

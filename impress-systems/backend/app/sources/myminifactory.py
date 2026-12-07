@@ -14,7 +14,7 @@ import urllib.parse
 
 from ..config import settings
 from ..models import Model
-from .base import NotConfigured, Source, SourceError, fetch_json
+from .base import NotConfigured, Source, SourceError, fetch_json, file_kind
 
 API_URL = "https://www.myminifactory.com/api/v2"
 
@@ -24,6 +24,7 @@ class MyMiniFactory(Source):
     label = "MyMiniFactory"
     homepage = "https://www.myminifactory.com"
     notes = "REST v2 oficial com OAuth2; exige token de aplicação."
+    supports_download = True
 
     def configured(self) -> bool:
         return bool(settings.myminifactory_token)
@@ -64,3 +65,29 @@ class MyMiniFactory(Source):
                 )
             )
         return results
+
+    def files(self, model_id: str) -> list[dict]:
+        """Ficheiros de um objeto: `GET /objects/{id}/files` (exige token)."""
+        if not self.configured():
+            raise NotConfigured("Definir MYMINIFACTORY_TOKEN no ficheiro .env para descarregar.")
+
+        data = fetch_json(
+            f"{API_URL}/objects/{model_id}/files",
+            headers={"Authorization": f"Bearer {settings.myminifactory_token}"},
+        )
+        items = data if isinstance(data, list) else (data or {}).get("items") or []
+
+        files: list[dict] = []
+        for item in items:
+            url = item.get("download_url") or item.get("url")
+            name = item.get("name") or f"myminifactory-{model_id}.stl"
+            if not url:
+                continue
+            files.append(
+                {"name": name, "url": url, "kind": file_kind(name), "size": item.get("size")}
+            )
+        if not files:
+            raise SourceError(
+                "Este objeto não expõe ficheiros para descarregar (pode exigir login do utilizador)."
+            )
+        return files

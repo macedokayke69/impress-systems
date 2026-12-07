@@ -76,6 +76,12 @@ def fetch_json(
         raise SourceError("Resposta inválida: JSON malformado.") from None
 
 
+def file_kind(name: str) -> str:
+    """Extensão de um ficheiro: 'peca.STL' → 'stl'."""
+    name = (name or "").strip().lower()
+    return name.rsplit(".", 1)[-1] if "." in name else ""
+
+
 class Source:
     """Interface que todos os adaptadores implementam."""
 
@@ -85,6 +91,7 @@ class Source:
     notes: str = ""                        # como foi obtido o acesso (documentação da PAP)
     hosts: tuple[str, ...] = ()            # domínios que esta fonte sabe resolver
     supports_keyword_search: bool = True   # False = só resolução por ligação
+    supports_download: bool = False        # True = `files()` devolve ligações reais
 
     def configured(self) -> bool:
         """True se a fonte puder ser usada com a configuração atual."""
@@ -99,6 +106,7 @@ class Source:
             "supports_keyword_search": self.supports_keyword_search,
             "needs_key": type(self).configured is not Source.configured,
             "can_resolve": type(self).resolve is not Source.resolve,
+            "can_download": getattr(self, "supports_download", False),
             "notes": self.notes,
         }
 
@@ -108,3 +116,12 @@ class Source:
     def resolve(self, reference: str) -> dict:  # pragma: no cover - interface
         """Interpreta uma ligação/id de modelo e devolve metadados detalhados."""
         raise SourceError(f"A fonte '{self.label}' não suporta resolução por ligação.")
+
+    def files(self, model_id: str) -> list[dict]:  # pragma: no cover - interface
+        """Ligações de descarregamento reais dos ficheiros de um modelo.
+
+        Cada item: ``{"name": str, "url": str, "kind": str, "size": int|None}``.
+        """
+        raise SourceError(
+            f"A fonte '{self.label}' não permite descarregar ficheiros diretamente."
+        )

@@ -6,12 +6,13 @@ de Técnico de Gestão e Programação de Sistemas Informáticos, AEPBS.
 
 A interface é uma **aplicação desktop em Flet** com duas vistas:
 
-- **Pesquisa** — procura modelos em vários repositórios ao mesmo tempo e mostra
-  autor, licença e ligação para a página original. Aceita também a **ligação**
-  de um modelo da MakerWorld e apresenta os seus perfis de impressão (peso e
-  tempo estimado).
-- **Visualizador 3D** — abre um ficheiro STL, roda e amplia a peça, com uma linha
-  de informação (triângulos, dimensões em mm e volume em cm³).
+- **Pesquisa** — procura modelos em vários repositórios ao mesmo tempo, mostra
+  autor e licença e **descarrega os STL** para o computador. Aceita também a
+  **ligação** de um modelo da MakerWorld e apresenta os seus perfis de impressão
+  (peso e tempo estimado).
+- **Visualizador 3D** — abre um ficheiro STL, roda e amplia a peça, com as
+  dimensões, o volume e o número de triângulos. Os modelos descarregados abrem
+  aqui automaticamente.
 
 ## Como correr
 
@@ -68,6 +69,23 @@ peso de filamento em gramas e tempo estimado — a informação que faltava para
 planear a impressão. Sem chave; com a chave `MAKERWORLD_API_KEY` os pedidos
 seguem autenticados, caso a Bambu autorize o acesso.
 
+### Descarregar ficheiros
+
+Cada cartão tem um botão de descarregamento. A aplicação pede ao adaptador da
+fonte as ligações reais dos ficheiros e transfere-as para
+`~/Downloads/Impress Systems` (ou para a pasta definida em `IMPRESS_DOWNLOADS`),
+mostrando o progresso. Se o ficheiro for STL, abre logo no visualizador.
+
+| Fonte | Descarregamento |
+|---|---|
+| Printables | **Sim, sem conta** — mutação `getDownloadLink` (URL assinado, 24 h) |
+| Thingiverse / MyMiniFactory | Sim, com o token no `.env` |
+| MakerWorld | Não: o endpoint responde `403 Please log in to download models` |
+| Cults3D | Não: a API só expõe metadados |
+
+O botão aparece desativado, com a razão no tooltip, quando a fonte não permite o
+descarregamento — nesse caso a página do modelo abre no browser.
+
 ### Visualizador 3D
 
 O desenho é feito por **software próprio**, sem GPU nem bibliotecas 3D
@@ -123,7 +141,8 @@ impress-systems/
 │   │   │   ├── stl.py
 │   │   │   └── render.py
 │   │   ├── main.py          # API HTTP opcional
-│   │   ├── search.py        # pesquisa em paralelo + agregação
+│   │   ├── search.py        # pesquisa em paralelo + agregação + ficheiros
+│   │   ├── downloads.py     # transferência dos ficheiros para o disco
 │   │   ├── models.py        # modelo normalizado (Model)
 │   │   ├── config.py        # .env e definições
 │   │   └── sources/         # um adaptador por repositório
@@ -157,8 +176,10 @@ só, sem tocar na interface nem na pesquisa.
 - O visualizador lê apenas **STL**. 3MF e OBJ ainda não são suportados.
 - O renderizador é por software: modelos com centenas de milhares de triângulos
   ficam lentos ao arrastar (a pré-visualização usa uma amostra dos triângulos).
-- Descarregar ficheiros 3D dos repositórios não está implementado: depende de
-  autenticação e da licença de cada modelo.
+- O descarregamento direto só funciona sem conta na **Printables**. A MakerWorld
+  exige sessão iniciada e a Cults3D não expõe ficheiros pela API.
+- O visualizador abre STL escolhidos no disco com caminho **ou** apenas com o
+  conteúdo devolvido pelo seletor nativo (`load_stl_bytes`).
 
 ## Roadmap (a partir do anteprojeto)
 

@@ -134,6 +134,18 @@ def search_all(
     return payload
 
 
+def files_for(source_key: str, model_id: str) -> list[dict]:
+    """Ligações de descarregamento dos ficheiros de um modelo.
+
+    A resolução fica no adaptador da fonte, que é o único que conhece as
+    ligações reais (a MakerWorld, por exemplo, exige sessão iniciada).
+    """
+    source = SOURCES.get((source_key or "").strip().lower())
+    if source is None:
+        raise SourceError(f"Fonte desconhecida: {source_key or '(vazia)'}")
+    return source.files(str(model_id))
+
+
 def resolve_url(reference: str) -> dict:
     """Interpreta a ligação de um modelo e devolve o detalhe da fonte certa."""
     for source in SOURCES.values():

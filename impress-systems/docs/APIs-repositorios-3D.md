@@ -25,7 +25,7 @@ formato da resposta para construir o adaptador correspondente.
 
 | Repositório | API | Autenticação | Pesquisa programática | Descarregar ficheiros | Situação no projeto |
 |---|---|---|---|---|---|
-| **Printables** | GraphQL pública (`api.printables.com/graphql/`) | Nenhuma para pesquisa | Sim | Só com conta / mutação própria | **Implementado e a funcionar** |
+| **Printables** | GraphQL pública (`api.printables.com/graphql/`) | Nenhuma para pesquisa | Sim | **Sim** (mutação `getDownloadLink`, sem conta nos modelos públicos) | **Implementado e a funcionar** |
 | **MakerWorld** | Endpoints internos (`api.bambulab.com/v1/...`, `makerworld.com/api/v1/...`) | Nenhuma para pesquisar e ler | **Sim** (parâmetro `keyword`) | Token de conta Bambu Lab | **Implementado e a funcionar** (pesquisa e por ligação) |
 | **Thingiverse** | REST v2 oficial (`api.thingiverse.com`) | OAuth2 / token pessoal | Sim | Sim (com token) | Implementado; exige chave |
 | **MyMiniFactory** | REST v2 oficial (`myminifactory.com/api/v2`) | OAuth2 (client + token) | Sim | Sim (com token) | Implementado; exige chave |
@@ -81,8 +81,47 @@ Observações dos testes:
   `order` — **não expõe o URL da imagem**. Não foi possível derivar o endereço
   das imagens por tentativa (todas as combinações testadas devolveram 404). Por
   isso a interface mostra uma miniatura com as iniciais do modelo.
-- Os ficheiros STL aparecem em `stls { id name }`, mas o descarregamento exige
-  autenticação e respeita a licença de cada modelo.
+- Os ficheiros STL aparecem em `stls { id name fileSize }`.
+
+### 3.1 Descarregamento dos ficheiros
+
+O tipo `STLType` tem `id`, `name` e `fileSize`, mas **nenhum campo com o URL do
+ficheiro** (`downloadUrl`, `filePath`, `url`, `path`, `file` — todos recusados
+pelo servidor). As ligações diretas em `files.printables.com` também não são
+dedutíveis: as quatro combinações de `print id`/`stl id`/nome testadas devolveram
+404, porque o nome inclui um UUID.
+
+O URL real vem da **mutação que o próprio botão "Download all" do site usa**:
+
+```graphql
+query Ficheiros($id: ID!) {
+  print(id: $id) { id name stls { id name fileSize } }
+}
+
+mutation Ligacao($printId: ID!, $ids: [ID!]!, $ft: DownloadFileTypeEnum!) {
+  getDownloadLink(printId: $printId, source: model_detail,
+                  files: [{fileType: $ft, ids: $ids}]) {
+    ok
+    output { link count ttl }
+    errors { field messages code }
+  }
+}
+```
+
+Resultados dos testes (7/12/2026):
+
+- `ok: true` **sem autenticação** e um URL assinado no CDN
+  (`files.printables.com/media/prints/…/stls/…_uuid/nome.stl`), válido 24 h (`ttl: 86400`).
+- Testado de ponta a ponta com o 3DBenchy (id 3161): 11 285 384 bytes,
+  `Content-Type: application/sla`, 225 706 triângulos, 60 × 31 × 48 mm — aberto
+  sem alterações no visualizador do projeto.
+- Modelos privados devolvem erro no campo `errors` (`files_cannot_be_downloaded`);
+  esse caso é mostrado ao utilizador em vez de falhar em silêncio.
+- O URL é assinado e temporário: não se guarda em cache, resolve-se a cada
+descarregamento.
+
+O descarregamento continua a respeitar a licença de cada modelo — a aplicação
+transfere o ficheiro, não o redistribui.
 
 ---
 
@@ -249,7 +288,7 @@ Pontos a incluir no capítulo de fundamentação do relatório:
 | Interface simples e clara | **Feito** (aplicação desktop em Flet) |
 | Visualizar o modelo 3D | **Feito** (STL local, rotação/zoom, render por software) |
 | Escolher tipo de objeto e preparar impressão | A fazer (fatiamento) |
-| Importar e transferir modelos | A fazer (requer chaves e respeito pela licença) |
+| Importar e transferir modelos | **Feito em parte** (STL da Printables, sem conta; MakerWorld e Cults3D exigem login/site) |
 | Abrir aplicação nativa (Bambu Studio, Cura…) | A fazer (`impress://` / URI scheme) |
 | Controlar a impressora | A fazer (OctoPrint / Moonraker) |
 

@@ -14,7 +14,7 @@ import urllib.parse
 
 from ..config import settings
 from ..models import Model
-from .base import NotConfigured, Source, SourceError, fetch_json
+from .base import NotConfigured, Source, SourceError, fetch_json, file_kind
 
 API_URL = "https://api.thingiverse.com"
 
@@ -24,6 +24,7 @@ class Thingiverse(Source):
     label = "Thingiverse"
     homepage = "https://www.thingiverse.com"
     notes = "REST v2 oficial; exige token pessoal. 300 pedidos / 5 minutos."
+    supports_download = True
 
     def configured(self) -> bool:
         return bool(settings.thingiverse_token)
@@ -62,3 +63,27 @@ class Thingiverse(Source):
                 )
             )
         return results
+
+    def files(self, model_id: str) -> list[dict]:
+        """Ficheiros de um Thing: `GET /things/{id}/files` (exige token)."""
+        if not self.configured():
+            raise NotConfigured("Definir THINGIVERSE_TOKEN no ficheiro .env para descarregar.")
+
+        data = fetch_json(
+            f"{API_URL}/things/{model_id}/files",
+            headers={"Authorization": f"Bearer {settings.thingiverse_token}"},
+        )
+        items = data if isinstance(data, list) else (data or {}).get("files") or []
+
+        files: list[dict] = []
+        for item in items:
+            url = item.get("download_url") or item.get("url")
+            name = item.get("name") or f"thingiverse-{model_id}.stl"
+            if not url:
+                continue
+            files.append(
+                {"name": name, "url": url, "kind": file_kind(name), "size": item.get("size")}
+            )
+        if not files:
+            raise SourceError("Este modelo não tem ficheiros disponíveis para descarregar.")
+        return files
