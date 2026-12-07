@@ -756,34 +756,35 @@ class ImpressApp:
     # ---------- cartões ----------
 
     def _thumbnail(self, model: dict) -> ft.Control:
-        """Miniatura a toda a largura do cartão (o `Row` dá-lhe a largura certa)."""
+        """Miniatura a toda a largura do cartão.
+
+        A imagem vai como fundo do `Container` (`DecorationImage`), não como
+        `Image`: um `Image` dentro de um `Container` fica no tamanho próprio e
+        deixava uma faixa vazia ao lado. O `Row` é o que dá ao `Container` a
+        largura toda do cartão.
+        """
+        thumb = ft.Container(
+            height=132,
+            expand=True,
+            bgcolor=SURFACE_2,
+            alignment=ft.Alignment.CENTER,
+            border_radius=10,
+            clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+        )
         if model.get("image"):
-            content: ft.Control = ft.Image(
-                src=model["image"],
-                fit=ft.BoxFit.COVER,
-                expand=True,
+            # O `content` é desenhado por cima do fundo, por isso as iniciais só
+            # entram quando o modelo não tem imagem nenhuma.
+            thumb.image = ft.DecorationImage(
+                src=model["image"], fit=ft.BoxFit.COVER
             )
         else:
-            content = ft.Text(
+            thumb.content = ft.Text(
                 _initials(model["title"]),
                 size=24,
                 weight=ft.FontWeight.BOLD,
                 color=BORDER_HOVER,
             )
-        return ft.Row(
-            spacing=0,
-            controls=[
-                ft.Container(
-                    height=132,
-                    expand=True,
-                    bgcolor=SURFACE_2,
-                    alignment=ft.Alignment.CENTER,
-                    border_radius=10,
-                    clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
-                    content=content,
-                )
-            ],
-        )
+        return ft.Row(spacing=0, controls=[thumb])
 
     def _download_hint(self, source_key: str) -> str:
         source = SOURCES.get(source_key)
