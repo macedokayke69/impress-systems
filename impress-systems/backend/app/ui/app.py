@@ -165,7 +165,7 @@ class ImpressApp:
         self.hint = ft.Text("", size=12, color=MUTED)
         self.grid = ft.GridView(
             max_extent=268,
-            child_aspect_ratio=0.78,
+            child_aspect_ratio=0.85,
             spacing=14,
             run_spacing=14,
             padding=0,
@@ -264,13 +264,15 @@ class ImpressApp:
         self.zoom_label = ft.Text("100%", size=11, color=MUTED, width=44)
 
         self.body = ft.Container(expand=True)
+        # Os separadores têm de existir antes da vista: `_tabs_bar()` copia os
+        # controlos no momento em que é chamado.
+        self._build_tabs()
         self.search_page = self._search_view()
         self.viewer_page = self._viewer_view()
 
     # ---------- montagem ----------
 
     def start(self) -> None:
-        self._build_tabs()
         self._select_tab_style("all")
         self._set_nav(0)
         self.body.content = self.search_page
@@ -408,6 +410,7 @@ class ImpressApp:
             border=ft.Border.all(1, BORDER),
             border_radius=12,
             padding=6,
+            expand=True,
             content=ft.Row(
                 spacing=8,
                 controls=[
@@ -753,24 +756,33 @@ class ImpressApp:
     # ---------- cartões ----------
 
     def _thumbnail(self, model: dict) -> ft.Control:
+        """Miniatura a toda a largura do cartão (o `Row` dá-lhe a largura certa)."""
         if model.get("image"):
-            return ft.Image(
+            content: ft.Control = ft.Image(
                 src=model["image"],
                 fit=ft.BoxFit.COVER,
-                height=132,
-                border_radius=10,
+                expand=True,
             )
-        return ft.Container(
-            height=132,
-            bgcolor=SURFACE_2,
-            alignment=ft.Alignment.CENTER,
-            border_radius=10,
-            content=ft.Text(
+        else:
+            content = ft.Text(
                 _initials(model["title"]),
                 size=24,
                 weight=ft.FontWeight.BOLD,
                 color=BORDER_HOVER,
-            ),
+            )
+        return ft.Row(
+            spacing=0,
+            controls=[
+                ft.Container(
+                    height=132,
+                    expand=True,
+                    bgcolor=SURFACE_2,
+                    alignment=ft.Alignment.CENTER,
+                    border_radius=10,
+                    clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+                    content=content,
+                )
+            ],
         )
 
     def _download_hint(self, source_key: str) -> str:
