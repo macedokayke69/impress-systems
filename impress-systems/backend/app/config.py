@@ -60,7 +60,7 @@ class Settings:
     # Fonte ativa por omissão (lista separada por vírgulas; vazio = todas).
     default_sources: str = os.getenv("IMPRESS_SOURCES", "").strip()
 
-    # Pasta dos ficheiros descarregados (vazio = ~/Downloads/Impress Systems).
+    # Pasta dos ficheiros descarregados (vazio = ~/Downloads).
     downloads_dir: str = os.getenv("IMPRESS_DOWNLOADS", "").strip()
 
 

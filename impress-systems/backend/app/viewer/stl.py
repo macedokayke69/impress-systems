@@ -9,74 +9,23 @@ que a maior dimensão valha 1), porque é essa a forma usada no desenho.
 from __future__ import annotations
 
 import struct
-from dataclasses import dataclass, field
 from pathlib import Path
 
-Vec3 = tuple[float, float, float]
-Triangle = tuple[Vec3, Vec3, Vec3]
+from .mesh import Mesh, ModelError, Triangle, Vec3, build_mesh
+
+# Mantido para o código que já usava o nome antigo do erro.
+StlError = ModelError
 
 _HEADER = 80          # cabeçalho fixo do STL binário
 _TRIANGLE = 50        # normal (12 bytes) + 3 vértices (36) + atributo (2)
 _RECORD = struct.Struct("<12fH")
 
 
-class StlError(ValueError):
-    """Ficheiro que não é um STL válido."""
-
-
-@dataclass
-class Mesh:
-    name: str
-    triangles: list[Triangle]
-    minimum: Vec3
-    maximum: Vec3
-    _normalized: tuple[float, ...] | None = field(default=None, repr=False)
-
-    # ---------- informação geométrica ----------
-
-    @property
-    def triangle_count(self) -> int:
-        return len(self.triangles)
-
-    @property
-    def size(self) -> Vec3:
-        return tuple(self.maximum[i] - self.minimum[i] for i in range(3))  # type: ignore[return-value]
-
-    @property
-    def center(self) -> Vec3:
-        return tuple((self.maximum[i] + self.minimum[i]) / 2 for i in range(3))  # type: ignore[return-value]
-
-    def volume_mm3(self) -> float:
-        """Volume pelo somatório de tetraedros (só faz sentido em modelos fechados)."""
-        total = 0.0
-        for a, b, c in self.triangles:
-            total += (
-                a[0] * (b[1] * c[2] - b[2] * c[1])
-                - a[1] * (b[0] * c[2] - b[2] * c[0])
-                + a[2] * (b[0] * c[1] - b[1] * c[0])
-            )
-        return abs(total) / 6.0
-
-    # ---------- vértices prontos a desenhar ----------
-
-    def normalized_vertices(self) -> tuple[float, ...]:
-        """Vértices centrados e escalados (maior dimensão = 1), em sequência."""
-        if self._normalized is None:
-            cx, cy, cz = self.center
-            scale = 1.0 / max(self.size or (1.0, 1.0, 1.0))
-            flat: list[float] = []
-            for triangle in self.triangles:
-                for x, y, z in triangle:
-                    flat.extend(((x - cx) * scale, (y - cy) * scale, (z - cz) * scale))
-            self._normalized = tuple(flat)
-        return self._normalized
-
-
 def load_stl(path: str | Path) -> Mesh:
     """Lê um STL do disco e devolve um Mesh com os triângulos e a caixa envolvente."""
     file_path = Path(path)
     if not file_path.is_file():
-        raise StlError(f"Ficheiro não encontrado: {file_path}")
+        raise ModelError(f"Ficheiro não encontrado: {file_path}")
     return load_stl_bytes(file_path.read_bytes(), file_path.name)
 
 
@@ -87,22 +36,10 @@ def load_stl_bytes(data: bytes, name: str = "modelo.stl") -> Mesh:
     só devolve o conteúdo (`bytes`) e não o caminho no disco.
     """
     if len(data) < 96:
-        raise StlError("O ficheiro é demasiado pequeno para ser um STL.")
+        raise ModelError("O ficheiro é demasiado pequeno para ser um STL.")
 
     triangles = _parse_binary(data) if _looks_binary(data) else _parse_ascii(data)
-    if not triangles:
-        raise StlError("O STL não tem triângulos.")
-
-    xs = [v[0] for tri in triangles for v in tri]
-    ys = [v[1] for tri in triangles for v in tri]
-    zs = [v[2] for tri in triangles for v in tri]
-
-    return Mesh(
-        name=name or "modelo.stl",
-        triangles=triangles,
-        minimum=(min(xs), min(ys), min(zs)),
-        maximum=(max(xs), max(ys), max(zs)),
-    )
+    return build_mesh(triangles, name or "modelo.stl", "O STL não tem triângulos.")
 
 
 def _looks_binary(data: bytes) -> bool:

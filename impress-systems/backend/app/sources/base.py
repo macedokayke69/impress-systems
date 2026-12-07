@@ -76,10 +76,40 @@ def fetch_json(
         raise SourceError("Resposta inválida: JSON malformado.") from None
 
 
+# Formatos que a aplicação sabe abrir no visualizador, por ordem de preferência:
+# o STL é o mais comum e o que carrega mais depressa.
+MODEL_KINDS = ("stl", "3mf", "obj")
+
+
 def file_kind(name: str) -> str:
     """Extensão de um ficheiro: 'peca.STL' → 'stl'."""
     name = (name or "").strip().lower()
     return name.rsplit(".", 1)[-1] if "." in name else ""
+
+
+def pick_download_files(files: list[dict], limit: int = 6) -> list[dict]:
+    """Escolhe, de todos os ficheiros de um modelo, os que se sabem abrir.
+
+    Os repositórios misturam STL, 3MF, OBJ com `.blend`, `.step`, `.zip`,
+    `.scad` e G-code. Descarregar tudo enchia o disco com ficheiros inúteis
+    (e era isso que acontecia), por isso fica só o **melhor formato presente**:
+    STL se houver, senão 3MF, senão OBJ.
+    """
+    ranked: list[tuple[int, dict]] = []
+    for item in files:
+        kind = str(item.get("kind") or file_kind(item.get("name") or "")).lower()
+        if kind not in MODEL_KINDS:
+            kind = file_kind(item.get("url") or "")
+        if kind not in MODEL_KINDS:
+            continue
+        ranked.append((MODEL_KINDS.index(kind), {**item, "kind": kind}))
+
+    if not ranked:
+        return []
+
+    best = min(rank for rank, _ in ranked)
+    chosen = [item for rank, item in ranked if rank == best]
+    return chosen[:limit]
 
 
 class Source:

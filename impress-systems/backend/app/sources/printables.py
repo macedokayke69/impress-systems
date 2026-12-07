@@ -15,15 +15,21 @@ do site usa: devolve um URL assinado no CDN `files.printables.com`, válido 24 h
 Funciona sem sessão iniciada nos modelos públicos (testado com o 3DBenchy:
 `ok: true`, 11 MB, 225 706 triângulos). Modelos privados devolvem
 `files_cannot_be_downloaded`.
+
+Atenção: `stls` é a lista **de todos** os ficheiros do modelo, não só STL —
+inclui `.3mf`, `.blend`, `.step`, `.scad`, `.f3d` e G-code. O campo `fileType` da
+mutação é uma categoria grosseira (`stl`, `gcode`, `other`): o valor `stl`
+resolve qualquer ficheiro do modelo. Por isso o tipo real de cada ficheiro é
+lido do **nome**, e só se mantêm os formatos que o visualizador abre.
 """
 
 from __future__ import annotations
 
 from ..models import Model
-from .base import Source, SourceError, fetch_json
+from .base import MODEL_KINDS, Source, SourceError, fetch_json, file_kind
 
 GRAPHQL_URL = "https://api.printables.com/graphql/"
-MAX_FILES = 12
+MAX_FILES = 12   # por formato; o modelo pode ter dezenas de ficheiros de que só alguns servem
 
 HEADERS = {"Origin": "https://www.printables.com", "Referer": "https://www.printables.com/"}
 
@@ -124,22 +130,38 @@ class Printables(Source):
 
         stls = model.get("stls") or []
         if not stls:
+            raise SourceError("Este modelo não tem ficheiros para descarregar.")
+
+        # Só interessam os formatos que o visualizador abre; o resto (.blend,
+        # .step, .scad, G-code…) é ignorado em vez de ir para o disco.
+        usable = [item for item in stls if file_kind(item.get("name") or "") in MODEL_KINDS]
+        if not usable:
             raise SourceError(
-                "Este modelo não tem STL (pode ter apenas 3MF ou G-code, que o "
-                "visualizador ainda não abre)."
+                "Este modelo não tem ficheiros num formato que a aplicação abra "
+                "(STL, 3MF ou OBJ)."
             )
 
+        # Fica só o melhor formato presente (STL > 3MF > OBJ): cada ligação é
+        # uma mutação GraphQL, não vale a pena resolvê-las para ficheiros que
+        # depois seriam descartados.
+        best = min(MODEL_KINDS.index(file_kind(item.get("name") or "")) for item in usable)
+        usable = [
+            item for item in usable
+            if MODEL_KINDS.index(file_kind(item.get("name") or "")) == best
+        ][:MAX_FILES]
+
         files: list[dict] = []
-        for stl in stls[:MAX_FILES]:
-            file_id = stl.get("id")
+        for item in usable:
+            file_id = item.get("id")
             if not file_id:
                 continue
+            name = item.get("name") or f"printables-{model_id}-{file_id}.stl"
             files.append(
                 {
-                    "name": stl.get("name") or f"printables-{model_id}-{file_id}.stl",
+                    "name": name,
                     "url": self._download_link(model_id, file_id),
-                    "kind": "stl",
-                    "size": stl.get("fileSize"),
+                    "kind": file_kind(name),
+                    "size": item.get("fileSize"),
                 }
             )
         if not files:

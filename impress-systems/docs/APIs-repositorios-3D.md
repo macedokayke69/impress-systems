@@ -119,6 +119,12 @@ Resultados dos testes (7/12/2026):
   esse caso é mostrado ao utilizador em vez de falhar em silêncio.
 - O URL é assinado e temporário: não se guarda em cache, resolve-se a cada
 descarregamento.
+- `print.stls` é a lista **de todos** os ficheiros do modelo, não só STL: o
+  mesmo modelo pode trazer `.stl`, `.3mf`, `.blend`, `.step`, `.scad`, `.f3d` e
+  G-code. O campo `fileType` da mutação é uma categoria grosseira (`stl`,
+  `gcode`, `other`) — o valor `stl` resolve qualquer ficheiro do modelo, seja
+  qual for a extensão. Por isso o projeto lê o tipo real do **nome do ficheiro**
+  e só considera `stl`, `3mf` e `obj`; os restantes não são descarregados.
 
 O descarregamento continua a respeitar a licença de cada modelo — a aplicação
 transfere o ficheiro, não o redistribui.
@@ -286,7 +292,7 @@ Pontos a incluir no capítulo de fundamentação do relatório:
 | Abrir um modelo pela ligação | **Feito** (MakerWorld: metadados, peso e tempo por perfil) |
 | Apresentar origem, autor e licença | **Feito** |
 | Interface simples e clara | **Feito** (aplicação desktop em Flet) |
-| Visualizar o modelo 3D | **Feito** (STL local, rotação/zoom, render por software) |
+| Visualizar o modelo 3D | **Feito** (STL, 3MF e OBJ, com rotação/zoom e render por software) |
 | Escolher tipo de objeto e preparar impressão | A fazer (fatiamento) |
 | Importar e transferir modelos | **Feito em parte** (STL da Printables, sem conta; MakerWorld e Cults3D exigem login/site) |
 | Abrir aplicação nativa (Bambu Studio, Cura…) | A fazer (`impress://` / URI scheme) |

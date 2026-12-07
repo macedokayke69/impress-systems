@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .config import settings
 from .models import Model
 from .sources import SOURCES, Source, SourceError, resolve_sources
+from .sources.base import pick_download_files
 
 # Cache em memória das pesquisas: (termo, limite, fontes) -> (instante, resposta).
 # Repetir a mesma pesquisa fica instantâneo e poupa os limites de cada serviço.
@@ -134,16 +135,25 @@ def search_all(
     return payload
 
 
-def files_for(source_key: str, model_id: str) -> list[dict]:
+def files_for(source_key: str, model_id: str, *, limit: int = 6) -> list[dict]:
     """Ligações de descarregamento dos ficheiros de um modelo.
 
     A resolução fica no adaptador da fonte, que é o único que conhece as
     ligações reais (a MakerWorld, por exemplo, exige sessão iniciada).
+    Depois de resolvidas, ficam só os ficheiros de um formato que a aplicação
+    abre (STL, 3MF ou OBJ), no formato mais útil que o modelo tiver.
     """
     source = SOURCES.get((source_key or "").strip().lower())
     if source is None:
         raise SourceError(f"Fonte desconhecida: {source_key or '(vazia)'}")
-    return source.files(str(model_id))
+
+    files = pick_download_files(source.files(str(model_id)), limit)
+    if not files:
+        raise SourceError(
+            "Este modelo não tem ficheiros num formato que a aplicação abra "
+            "(STL, 3MF ou OBJ)."
+        )
+    return files
 
 
 def resolve_url(reference: str) -> dict:

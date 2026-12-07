@@ -4,8 +4,8 @@ A aplicação nunca inventa ligações: cada adaptador em `sources/` resolve as
 ligações reais de download do seu repositório (`Source.files`) e este módulo
 limita-se a transferi-las para uma pasta do utilizador, com progresso.
 
-Os ficheiros ficam em `IMPRESS_DOWNLOADS` (se definido) ou em
-`~/Downloads/Impress Systems`.
+Os ficheiros ficam na pasta de transferências do utilizador (`~/Downloads`),
+sem subpastas, ou em `IMPRESS_DOWNLOADS` quando essa variável está definida.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ FALLBACK_NAME = "modelo.stl"
 def download_folder() -> Path:
     """Pasta onde os ficheiros são guardados (criada se não existir)."""
     configured = (settings.downloads_dir or "").strip()
-    folder = Path(configured).expanduser() if configured else Path.home() / "Downloads" / "Impress Systems"
+    folder = Path(configured).expanduser() if configured else Path.home() / "Downloads"
     folder.mkdir(parents=True, exist_ok=True)
     return folder
 

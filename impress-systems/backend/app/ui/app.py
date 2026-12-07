@@ -1,10 +1,11 @@
 """Aplicação desktop do Impress Systems, feita em Flet.
 
 Duas vistas:
-  * Pesquisa — procura modelos em vários repositórios ao mesmo tempo e
-    descarrega os STL para o computador, abrindo-os logo no visualizador.
-  * Visualizador 3D — abre um ficheiro STL (do disco ou descarregado) e deixa
-    rodar e ampliar a peça.
+  * Pesquisa — procura modelos em vários repositórios (todos de uma vez ou um
+    separador por repositório) e descarrega os ficheiros 3D para o computador,
+    abrindo-os logo no visualizador.
+  * Visualizador 3D — abre um modelo STL, 3MF ou OBJ (do disco ou descarregado)
+    e deixa rodar e ampliar a peça.
 
 O motor de pesquisa e o renderizador são importados diretamente do backend, por
 isso a aplicação corre como um único processo, sem servidor à parte.
@@ -28,7 +29,15 @@ import flet as ft
 from ..downloads import download, download_folder, human_size
 from ..search import files_for, resolve_url, search_all
 from ..sources import SOURCES, SourceError
-from ..viewer import StlError, View, load_stl, load_stl_bytes, render, to_png
+from ..viewer import (
+    EXTENSIONS,
+    ModelError,
+    View,
+    load_model,
+    load_model_bytes,
+    render,
+    to_png,
+)
 
 # ---------- paleta ----------
 
@@ -126,8 +135,8 @@ class ImpressApp:
         page.services.append(self.launcher)
         page.services.append(self.picker)
 
-        self.active_sources: set[str] = set()
-        self.pills: dict[str, dict] = {}
+        self.active_tab = "all"     # "all" = todos os repositórios
+        self.tabs: dict[str, dict] = {}
         self.picking = False
         self.downloading = False
         self._download_button: ft.Control | None = None
@@ -154,7 +163,6 @@ class ImpressApp:
             width=16, height=16, stroke_width=2, color=ACCENT, visible=False
         )
         self.hint = ft.Text("", size=12, color=MUTED)
-        self.status_row = ft.Row(wrap=True, spacing=8)
         self.grid = ft.GridView(
             max_extent=268,
             child_aspect_ratio=0.78,
@@ -207,7 +215,7 @@ class ImpressApp:
                     alignment=ft.Alignment.CENTER,
                     content=ft.Icon(ft.Icons.VIEW_IN_AR, size=26, color=MUTED),
                 ),
-                ft.Text("Abre um STL para começar", size=13, color=TEXT),
+                ft.Text("Abre um modelo 3D para começar", size=13, color=TEXT),
                 ft.Text(
                     "Ou descarrega um modelo na pesquisa — abre aqui automaticamente.",
                     size=11,
@@ -262,7 +270,8 @@ class ImpressApp:
     # ---------- montagem ----------
 
     def start(self) -> None:
-        self._build_source_pills()
+        self._build_tabs()
+        self._select_tab_style("all")
         self._set_nav(0)
         self.body.content = self.search_page
         self.page.add(
@@ -421,13 +430,13 @@ class ImpressApp:
                 controls=[
                     self._section_title(
                         "Pesquisa de modelos 3D",
-                        "Vários repositórios ao mesmo tempo, com autor, licença e descarregamento.",
+                        "Um separador por repositório, ou «Todos» para procurar em todos ao "
+                        "mesmo tempo.",
                         "Pesquisa",
                     ),
                     search_bar,
-                    self._pills_row(),
+                    self._tabs_bar(),
                     ft.Row(spacing=10, controls=[self.progress, self.hint]),
-                    self.status_row,
                     ft.Column(spacing=4, controls=[self.dl_text, self.dl_bar]),
                     ft.Row(
                         spacing=10,
@@ -449,7 +458,7 @@ class ImpressApp:
             wrap=True,
             controls=[
                 ft.FilledButton(
-                    content="Abrir STL", icon=ft.Icons.FOLDER_OPEN, on_click=self.on_pick_file
+                    content="Abrir modelo", icon=ft.Icons.FOLDER_OPEN, on_click=self.on_pick_file
                 ),
                 ft.OutlinedButton(
                     content="Repor vista", icon=ft.Icons.RESTART_ALT, on_click=self.on_reset_view
@@ -493,8 +502,8 @@ class ImpressApp:
                 controls=[
                     self._section_title(
                         "Visualizador 3D",
-                        "Arrasta para rodar, usa a roda do rato para ampliar. O desenho é feito "
-                        "por software próprio, sem GPU.",
+                        "Abre STL, 3MF e OBJ. Arrasta para rodar, usa a roda do rato para "
+                        "ampliar — o desenho é feito por software próprio, sem GPU.",
                         "Visualizador",
                     ),
                     toolbar,
@@ -557,55 +566,84 @@ class ImpressApp:
             ),
         )
 
-    # ---------- fontes ----------
+    # ---------- separadores por repositório ----------
 
-    def _build_source_pills(self) -> None:
-        for key in SOURCE_ORDER:
-            source = SOURCES.get(key)
-            if source is None:
+    def _build_tabs(self) -> None:
+        """Cria um separador por repositório, mais o separador «Todos»."""
+        for key in ["all", *SOURCE_ORDER]:
+            if key != "all" and key not in SOURCES:
                 continue
-            color = SOURCE_COLOR.get(key, MUTED)
-            dot = _dot(color, 7)
-            label = ft.Text(source.label, size=11, color=MUTED)
+            color = ACCENT if key == "all" else SOURCE_COLOR.get(key, MUTED)
+            label = ft.Text(
+                "Todos" if key == "all" else SOURCES[key].label, size=11, color=MUTED
+            )
+            dot = _dot(MUTED, 7)
             container = ft.Container(
                 data=key,
-                on_click=self.on_source_toggle,
-                tooltip=source.notes,
-                bgcolor=SURFACE,
-                border=ft.Border.all(1, BORDER),
-                border_radius=20,
-                padding=10,
-                content=ft.Row(spacing=7, controls=[dot, label]),
+                on_click=self.on_tab_click,
+                tooltip="Pesquisar em todos os repositórios" if key == "all" else SOURCES[key].notes,
+                border_radius=9,
+                padding=ft.Padding(left=12, top=8, right=12, bottom=8),
+                content=ft.Row(
+                    spacing=7,
+                    tight=True,
+                    alignment=ft.MainAxisAlignment.CENTER,
+                    controls=[dot, label],
+                ),
             )
-            self.pills[key] = {"container": container, "dot": dot, "label": label}
+            self.tabs[key] = {
+                "container": container,
+                "dot": dot,
+                "label": label,
+                "color": color,
+            }
 
-    def _pills_row(self) -> ft.Row:
-        return ft.Row(controls=[pill["container"] for pill in self.pills.values()],
-                      wrap=True, spacing=8)
+    def _tabs_bar(self) -> ft.Control:
+        return ft.Container(
+            bgcolor=SURFACE,
+            border=ft.Border.all(1, BORDER),
+            border_radius=12,
+            padding=4,
+            content=ft.Row(
+                spacing=4,
+                wrap=True,
+                controls=[tab["container"] for tab in self.tabs.values()],
+            ),
+        )
 
-    async def on_source_toggle(self, event) -> None:
+    def _select_tab_style(self, active_key: str) -> None:
+        for key, tab in self.tabs.items():
+            active = key == active_key
+            tab["container"].bgcolor = ACCENT_SOFT if active else None
+            tab["container"].border = (
+                ft.Border.all(1, ACCENT_DARK) if active else None
+            )
+            tab["label"].color = ACCENT if active else MUTED
+            tab["label"].weight = ft.FontWeight.W_600 if active else ft.FontWeight.W_400
+            tab["dot"].bgcolor = tab["color"] if active else MUTED
+
+    async def on_tab_click(self, event) -> None:
         key = str(getattr(event.control, "data", "") or "")
-        if not key:
+        if not key or key == self.active_tab:
             return
-        if key in self.active_sources:
-            self.active_sources.discard(key)
-            active = False
-        else:
-            self.active_sources.add(key)
-            active = True
 
-        pill = self.pills.get(key)
-        if pill:
-            color = SOURCE_COLOR.get(key, ACCENT)
-            pill["container"].bgcolor = ACCENT_SOFT if active else SURFACE
-            pill["container"].border = ft.Border.all(1, ACCENT_DARK if active else BORDER)
-            pill["label"].color = TEXT if active else MUTED
-            pill["dot"].bgcolor = color if active else MUTED
-            self.page.update()
+        self.active_tab = key
+        self._select_tab_style(key)
+        self.page.update()
 
         query = (self.query_field.value or "").strip()
         if len(query) >= 2:
             await self._search(query)
+        else:
+            # Muda de repositório sem pesquisa: limpa o que estava de outro.
+            self.grid.controls = []
+            self.empty.visible = True
+            self.hint.value = ""
+            self._show_empty(
+                "Pesquisa um modelo neste repositório.",
+                "Escreve o nome da peça na barra de pesquisa e prime Enter.",
+            )
+            self.page.update()
 
     # ---------- pesquisa ----------
 
@@ -623,14 +661,18 @@ class ImpressApp:
         self.empty.visible = False
         self.page.update()
 
-        keys = sorted(self.active_sources) or None
+        keys = None if self.active_tab == "all" else [self.active_tab]
         try:
             data = await asyncio.to_thread(search_all, query, limit=12, source_keys=keys)
         except Exception as error:  # falha inesperada: mostra e continua
             self.progress.visible = False
             self.search_button.disabled = False
             self.hint.value = ""
-            self._show_empty(f"Erro na pesquisa: {error}", error=True)
+            self._show_empty(
+                f"Erro na pesquisa: {error}",
+                "Verifica a ligação à internet e tenta de novo.",
+                error=True,
+            )
             self.page.update()
             return
 
@@ -639,7 +681,6 @@ class ImpressApp:
             self._card(model, labels.get(model["source"], model["source"]))
             for model in data["results"]
         ]
-        self._render_status(data)
 
         if data["count"]:
             self.hint.value = f"{data['count']} resultados em {data['took_ms']} ms"
@@ -647,13 +688,45 @@ class ImpressApp:
                 self.hint.value += " · cache"
             self.empty.visible = False
         else:
-            self.hint.value = f"Sem resultados para “{query}”."
-            self._show_empty("Nenhum repositório devolveu modelos para este termo.")
+            message, detail = self._empty_message(query, data)
+            self.hint.value = message
+            self._show_empty(message, detail)
         self.progress.visible = False
         self.search_button.disabled = False
         self.page.update()
 
-    def _show_empty(self, message: str, error: bool = False) -> None:
+    def _empty_message(self, query: str, data: dict) -> tuple[str, str]:
+        """Motivo da lista vazia: depende do separador escolhido."""
+        if self.active_tab != "all":
+            report = next(
+                (item for item in data["sources"] if item["key"] == self.active_tab), None
+            )
+            if report:
+                if report["status"] == "not_configured":
+                    return (
+                        f"{report['label']} precisa de uma chave de API.",
+                        "Define a chave no ficheiro .env do projeto e reinicia a aplicação.",
+                    )
+                if report["status"] == "limited":
+                    return (
+                        f"{report['label']} só funciona por ligação.",
+                        "Cola o endereço do modelo na barra «Abrir pela ligação».",
+                    )
+                if report["status"] == "error":
+                    return (
+                        f"{report['label']}: {report['error'] or 'erro'}.",
+                        "Tenta de novo dentro de momentos ou muda de separador.",
+                    )
+                return (
+                    f"{report['label']} não devolveu modelos para “{query}”.",
+                    "Tenta outra palavra ou escolhe o separador «Todos».",
+                )
+        return (
+            f"Sem resultados para “{query}”.",
+            "Tenta outra palavra ou muda de repositório nos separadores.",
+        )
+
+    def _show_empty(self, message: str, detail: str = "", error: bool = False) -> None:
         self.empty.visible = True
         self.empty.content = ft.Column(
             spacing=10,
@@ -671,41 +744,11 @@ class ImpressApp:
                     ),
                 ),
                 ft.Text(message, size=13, color=ERROR if error else TEXT,
-                        text_align=ft.TextAlign.CENTER),
-                ft.Text("Tenta outra palavra ou ativa mais fontes em cima.",
-                        size=11, color=MUTED),
+                        text_align=ft.TextAlign.CENTER, width=420),
+                ft.Text(detail, size=11, color=MUTED, visible=bool(detail),
+                        text_align=ft.TextAlign.CENTER, width=420),
             ],
         )
-
-    def _render_status(self, data: dict) -> None:
-        badges: list[ft.Control] = []
-        for report in data["sources"]:
-            status = report["status"]
-            if status == "ok":
-                color = ACCENT
-                text = f"{report['label']}: {report['count']} · {report['took_ms']} ms"
-            elif status == "limited":
-                color = WARN
-                text = f"{report['label']}: só por ligação"
-            elif status == "not_configured":
-                color = WARN
-                text = f"{report['label']}: falta chave"
-            else:
-                color = ERROR
-                text = f"{report['label']}: {(report['error'] or 'erro')[:60]}"
-
-            badges.append(
-                ft.Container(
-                    bgcolor=SURFACE,
-                    border_radius=20,
-                    padding=8,
-                    content=ft.Row(spacing=6, controls=[
-                        _dot(color, 6),
-                        ft.Text(text, size=10, color=color),
-                    ]),
-                )
-            )
-        self.status_row.controls = badges
 
     # ---------- cartões ----------
 
@@ -740,7 +783,7 @@ class ImpressApp:
             return f"A API da {source.label} não dá acesso aos ficheiros."
         if not source.configured():
             return f"Falta a chave de API da {source.label} (.env)."
-        return "Descarregar STL"
+        return "Descarregar modelo (STL, 3MF ou OBJ)"
 
     def _card(self, model: dict, label: str) -> ft.Control:
         color = SOURCE_COLOR.get(model["source"], MUTED)
@@ -868,7 +911,9 @@ class ImpressApp:
         self.page.update()
 
         try:
-            files = await asyncio.to_thread(files_for, source_key, model_id)
+            files = await asyncio.to_thread(
+                files_for, source_key, model_id, limit=MAX_FILE_DOWNLOADS
+            )
         except SourceError as error:
             self._reset_download_ui()
             self._notify(str(error))
@@ -882,9 +927,6 @@ class ImpressApp:
             self._reset_download_ui()
             self._notify("Este modelo não tem ficheiros para descarregar.")
             return
-
-        if len(files) > MAX_FILE_DOWNLOADS:
-            files = files[:MAX_FILE_DOWNLOADS]
 
         referer = SOURCES[source_key].homepage if source_key in SOURCES else None
         saved: list[Path] = []
@@ -913,9 +955,16 @@ class ImpressApp:
                 message += f" · {len(failures)} falharam"
             self._notify(message)
 
-            stl = next((path for path in saved if path.suffix.lower() == ".stl"), None)
-            if stl is not None:
-                await self._open_file(str(stl), None, stl.name)
+            viewable = next(
+                (
+                    path
+                    for path in saved
+                    if path.suffix.lower().lstrip(".") in EXTENSIONS
+                ),
+                None,
+            )
+            if viewable is not None:
+                await self._open_file(str(viewable), None, viewable.name)
                 self.body.content = self.viewer_page
                 self._set_nav(1)
                 self.page.update()
@@ -1095,7 +1144,7 @@ class ImpressApp:
     # ---------- visualizador ----------
 
     async def on_pick_file(self, event=None) -> None:
-        """Abre o seletor nativo e carrega o STL escolhido.
+        """Abre o seletor nativo e carrega o modelo escolhido (STL, 3MF ou OBJ).
 
         `FilePicker.pick_files()` **devolve** a seleção; o evento `on_result` só
         é emitido pela ação `PickFiles`, por isso o resultado é tratado aqui.
@@ -1109,7 +1158,7 @@ class ImpressApp:
             files = await self.picker.pick_files(
                 dialog_title="Abrir modelo 3D",
                 file_type=ft.FilePickerFileType.CUSTOM,
-                allowed_extensions=["stl"],
+                allowed_extensions=list(EXTENSIONS),
                 allow_multiple=False,
                 with_data=True,
             )
@@ -1127,18 +1176,18 @@ class ImpressApp:
     async def _open_file(
         self, path: str | None, data: bytes | None, name: str
     ) -> None:
-        """Lê um STL (do disco ou dos bytes devolvidos pelo seletor) e desenha-o."""
+        """Lê um modelo 3D (do disco ou dos bytes do seletor) e desenha-o."""
         try:
             if path:
-                mesh = await asyncio.to_thread(load_stl, path)
+                mesh = await asyncio.to_thread(load_model, path)
             elif data:
-                mesh = await asyncio.to_thread(load_stl_bytes, data, name)
+                mesh = await asyncio.to_thread(load_model_bytes, data, name)
             else:
                 self._notify(
                     "O seletor não devolveu o conteúdo nem o caminho do ficheiro."
                 )
                 return
-        except StlError as error:
+        except ModelError as error:
             self._notify(f"Não foi possível ler “{name}”: {error}")
             return
         except Exception as error:

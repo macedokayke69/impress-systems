@@ -6,11 +6,12 @@ de Técnico de Gestão e Programação de Sistemas Informáticos, AEPBS.
 
 A interface é uma **aplicação desktop em Flet** com duas vistas:
 
-- **Pesquisa** — procura modelos em vários repositórios ao mesmo tempo, mostra
-  autor e licença e **descarrega os STL** para o computador. Aceita também a
+- **Pesquisa** — um separador por repositório, mais o separador «Todos» para
+  procurar em todos ao mesmo tempo. Mostra autor e licença e **descarrega os
+  ficheiros 3D** diretamente para a pasta de transferências. Aceita também a
   **ligação** de um modelo da MakerWorld e apresenta os seus perfis de impressão
   (peso e tempo estimado).
-- **Visualizador 3D** — abre um ficheiro STL, roda e amplia a peça, com as
+- **Visualizador 3D** — abre **STL, 3MF e OBJ**, roda e amplia a peça, com as
   dimensões, o volume e o número de triângulos. Os modelos descarregados abrem
   aqui automaticamente.
 
@@ -47,13 +48,19 @@ uvicorn app.main:app --port 8000
 
 ### Pesquisa
 
-Pesquisa em paralelo em todos os repositórios. Um serviço em baixo não impede os
-outros de responder; cada fonte aparece com o seu estado:
+Uma barra de separadores escolhe onde pesquisar: **Todos** (todos os
+repositórios de uma vez, com os resultados alternados entre fontes) ou um
+repositório em concreto. A pesquisa corre em paralelo; um serviço em baixo não
+impede os outros de responder.
+
+Quando um separador não devolve nada, o motivo aparece na área de resultados:
+falta de chave de API, limite de pedidos, erro de rede ou simplesmente nenhum
+modelo com esse nome. Os estados que o motor distingue são:
 
 | Estado | Significado |
 |---|---|
 | `ok` | respondeu, com contagem e tempo |
-| `limited` | fonte que só permite resolução por ligação (nenhuma nesta versão) |
+| `limited` | fonte que só permite resolução por ligação |
 | `not_configured` | falta a chave de API no `.env` |
 | `error` | falhou, com a mensagem respetiva |
 
@@ -72,9 +79,15 @@ seguem autenticados, caso a Bambu autorize o acesso.
 ### Descarregar ficheiros
 
 Cada cartão tem um botão de descarregamento. A aplicação pede ao adaptador da
-fonte as ligações reais dos ficheiros e transfere-as para
-`~/Downloads/Impress Systems` (ou para a pasta definida em `IMPRESS_DOWNLOADS`),
-mostrando o progresso. Se o ficheiro for STL, abre logo no visualizador.
+fonte as ligações reais dos ficheiros e transfere-os diretamente para a pasta de
+transferências do utilizador (`~/Downloads`, ou a pasta definida em
+`IMPRESS_DOWNLOADS`), sem criar subpastas, mostrando o progresso. O primeiro
+ficheiro aberto pelo visualizador é aberto a seguir.
+
+Os repositórios misturam formatos: um modelo pode ter `.stl`, `.3mf`, `.obj`,
+`.blend`, `.step`, `.scad` ou G-code. A aplicação **escolhe o formato que sabe
+abrir** — STL se existir, senão 3MF, senão OBJ — e ignora os restantes, para não
+encher o disco com ficheiros inúteis.
 
 | Fonte | Descarregamento |
 |---|---|
@@ -91,7 +104,9 @@ descarregamento — nesse caso a página do modelo abre no browser.
 O desenho é feito por **software próprio**, sem GPU nem bibliotecas 3D
 (`pillow` para rasterizar):
 
-1. leitura do STL (binário e ASCII);
+1. leitura do ficheiro: STL (binário e ASCII), 3MF (ZIP + XML, com as
+transformações e unidades convertidas para milímetros) ou OBJ (faces
+convertidas em triângulos);
 2. normalização dos vértices para a origem;
 3. medição da peça para a enquadrar na vista;
 4. rotação (arrasto) e zoom (roda do rato ou cursor), com projeção em perspetiva;
@@ -137,8 +152,12 @@ impress-systems/
 │   ├── run.py             # arranque num comando (python run.py)
 │   ├── app/
 │   │   ├── ui/app.py        # aplicação Flet (pesquisa + visualizador)
-│   │   ├── viewer/          # leitura de STL e renderizador 3D
+│   │   ├── viewer/          # leitura de modelos e renderizador 3D
+│   │   │   ├── formats.py   # escolhe o leitor (STL/3MF/OBJ)
+│   │   │   ├── mesh.py      # malha triangulada comum
 │   │   │   ├── stl.py
+│   │   │   ├── threemf.py
+│   │   │   ├── obj.py
 │   │   │   └── render.py
 │   │   ├── main.py          # API HTTP opcional
 │   │   ├── search.py        # pesquisa em paralelo + agregação + ficheiros
@@ -173,19 +192,19 @@ só, sem tocar na interface nem na pesquisa.
   cartões dessa fonte usam um marcador com as iniciais do modelo.
 - Thingiverse, MyMiniFactory e Cults3D estão implementados mas **não testados
   com chave válida**.
-- O visualizador lê apenas **STL**. 3MF e OBJ ainda não são suportados.
+- O visualizador lê **STL, 3MF e OBJ**. Os restantes formatos (`.step`, `.blend`,
+  `.scad`, `.f3d`, G-code) não são abertos nem descarregados automaticamente.
 - O renderizador é por software: modelos com centenas de milhares de triângulos
   ficam lentos ao arrastar (a pré-visualização usa uma amostra dos triângulos).
 - O descarregamento direto só funciona sem conta na **Printables**. A MakerWorld
   exige sessão iniciada e a Cults3D não expõe ficheiros pela API.
-- O visualizador abre STL escolhidos no disco com caminho **ou** apenas com o
-  conteúdo devolvido pelo seletor nativo (`load_stl_bytes`).
+- O visualizador abre ficheiros escolhidos no disco com caminho **ou** apenas
+  com o conteúdo devolvido pelo seletor nativo.
 
 ## Roadmap (a partir do anteprojeto)
 
-1. Abrir 3MF e OBJ no visualizador.
-2. Preparação de impressão: material, altura de camada, suportes.
-3. Fatiamento com PrusaSlicer/CuraEngine em linha de comandos → G-code.
-4. Envio para a impressora via OctoPrint/Moonraker.
-5. Abrir a aplicação nativa do utilizador (`bambu://`, `prusaslicer://`).
-6. Histórico de impressões e cálculo de filamento/tempo.
+1. Preparação de impressão: material, altura de camada, suportes.
+2. Fatiamento com PrusaSlicer/CuraEngine em linha de comandos → G-code.
+3. Envio para a impressora via OctoPrint/Moonraker.
+4. Abrir a aplicação nativa do utilizador (`bambu://`, `prusaslicer://`).
+5. Histórico de impressões e cálculo de filamento/tempo.

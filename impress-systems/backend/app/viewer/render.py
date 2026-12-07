@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from PIL import Image, ImageDraw
 
-from .stl import Mesh
+from .mesh import Mesh
 
 Color = tuple[int, int, int]
 
