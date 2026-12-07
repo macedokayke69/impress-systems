@@ -11,11 +11,12 @@ A interface web é servida a partir de ../frontend.
 from __future__ import annotations
 
 from fastapi import FastAPI, Query
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import BASE_DIR
-from .search import search_all
-from .sources import SOURCES, resolve_sources
+from .search import resolve_url, search_all
+from .sources import SOURCES, SourceError, resolve_sources
 
 app = FastAPI(
     title="Impress Systems API",
@@ -45,6 +46,15 @@ def search(
 ) -> dict:
     keys = sources.split(",") if sources else None
     return search_all(q, limit=limit, source_keys=keys)
+
+
+@app.get("/api/model")
+def model_detail(url: str = Query(..., description="Ligação do modelo")) -> JSONResponse:
+    """Lê um modelo a partir da ligação (ex.: link do MakerWorld)."""
+    try:
+        return JSONResponse(resolve_url(url))
+    except SourceError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
 
 
 @app.get("/api/sources/{key}")

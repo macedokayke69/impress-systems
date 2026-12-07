@@ -37,7 +37,24 @@
       </form>
 
       <div id="filters" class="filters" aria-label="Filtrar por repositório"></div>
+
+      <details class="linkbox">
+        <summary>Tenho a ligação de um modelo (ex.: MakerWorld)</summary>
+        <form id="resolve-form" class="searchbar">
+          <input
+            id="model-url"
+            type="url"
+            placeholder="https://makerworld.com/en/models/1717122-..."
+            required
+            aria-label="Ligação do modelo"
+          />
+          <button type="submit">Ler modelo</button>
+        </form>
+        <p id="resolve-error" class="inline-error" hidden></p>
+      </details>
     </section>
+
+    <section id="detail" class="detail" hidden></section>
 
     <section id="status" class="status" hidden></section>
 

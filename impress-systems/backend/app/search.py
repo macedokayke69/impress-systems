@@ -83,3 +83,15 @@ def search_all(
         "results": [m.to_dict() for m in results],
         "sources": reports,
     }
+
+
+def resolve_url(reference: str) -> dict:
+    """Interpreta a ligação de um modelo e devolve o detalhe da fonte certa."""
+    for source in SOURCES.values():
+        if any(host in reference for host in source.hosts):
+            return source.resolve(reference)
+    raise SourceError(
+        "Repositório não reconhecido. Nesta versão: "
+        + ", ".join(s.label for s in SOURCES.values() if s.hosts)
+        + "."
+    )

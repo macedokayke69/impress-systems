@@ -137,6 +137,9 @@ function renderStatus(sources) {
     if (source.status === "ok") {
       badge.className = "badge ok";
       badge.textContent = `${source.label}: ${source.count} · ${source.took_ms} ms`;
+    } else if (source.status === "limited") {
+      badge.className = "badge warn";
+      badge.textContent = `${source.label}: pesquisa indisponível, usar ligação`;
     } else if (source.status === "not_configured") {
       badge.className = "badge warn";
       badge.textContent = `${source.label}: sem chave configurada`;
@@ -197,6 +200,106 @@ form.addEventListener("submit", (event) => {
   event.preventDefault();
   const query = input.value.trim();
   if (query.length >= 2) runSearch(query);
+});
+
+// ---------- ler um modelo pela ligação ----------
+
+const resolveForm = document.getElementById("resolve-form");
+const urlInput = document.getElementById("model-url");
+const resolveError = document.getElementById("resolve-error");
+const detailEl = document.getElementById("detail");
+
+function stat(value, suffix) {
+  return value === null || value === undefined ? null : value + suffix;
+}
+
+function renderDetail(data) {
+  const model = data.model;
+  detailEl.innerHTML = "";
+  detailEl.hidden = false;
+
+  if (model.image) {
+    const img = document.createElement("img");
+    img.src = model.image;
+    img.alt = model.title;
+    img.referrerPolicy = "no-referrer";
+    detailEl.appendChild(img);
+  } else {
+    const box = document.createElement("div");
+    box.className = "thumb";
+    box.appendChild(placeholder(model.title));
+    detailEl.appendChild(box);
+  }
+
+  const info = document.createElement("div");
+  const heading = document.createElement("h3");
+  heading.textContent = model.title;
+
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  meta.textContent = [
+    model.author ? "por " + model.author : null,
+    model.license,
+    stat(data.print_count, " impressões"),
+  ].filter(Boolean).join(" · ");
+  info.append(heading, meta);
+
+  if (data.description) {
+    const desc = document.createElement("p");
+    desc.className = "desc";
+    desc.textContent = data.description;
+    info.appendChild(desc);
+  }
+
+  if (data.profiles && data.profiles.length > 0) {
+    const list = document.createElement("ul");
+    list.className = "profiles";
+    data.profiles.forEach((profile) => {
+      const item = document.createElement("li");
+      const name = document.createElement("span");
+      name.textContent = profile.title;
+      const time = document.createElement("span");
+      time.className = "p-time";
+      time.textContent = [stat(profile.weight_g, " g"), stat(profile.time_min, " min")]
+        .filter(Boolean).join(" · ") || "—";
+      item.append(name, time);
+      list.appendChild(item);
+    });
+    info.appendChild(list);
+  }
+
+  const link = document.createElement("a");
+  link.href = model.url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.className = "open";
+  link.textContent = "Abrir no site original ↗";
+  info.appendChild(link);
+
+  detailEl.appendChild(info);
+}
+
+resolveForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const value = urlInput.value.trim();
+  if (!value) return;
+
+  const button = resolveForm.querySelector("button");
+  button.disabled = true;
+  resolveError.hidden = true;
+  detailEl.hidden = true;
+
+  try {
+    const response = await fetch("/api/model?url=" + encodeURIComponent(value));
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Não foi possível ler o modelo.");
+    renderDetail(data);
+  } catch (error) {
+    resolveError.textContent = error.message;
+    resolveError.hidden = false;
+  } finally {
+    button.disabled = false;
+  }
 });
 
 loadSources();
