@@ -53,6 +53,12 @@ repositórios de uma vez, com os resultados alternados entre fontes) ou um
 repositório em concreto. A pesquisa corre em paralelo; um serviço em baixo não
 impede os outros de responder.
 
+A pesquisa da Printables também encontra modelos pelo **nome do utilizador** —
+procurar `pau` devolvia um "iphone 19" do utilizador `pau_5455625`. Por isso o
+adaptador descarta os resultados em que nem o nome nem as etiquetas correspondem
+ao termo e só o autor corresponde (quando nada corresponde, os resultados são
+mantidos, para continuar a ser possível procurar por um autor).
+
 Quando um separador não devolve nada, o motivo aparece na área de resultados:
 falta de chave de API, limite de pedidos, erro de rede ou simplesmente nenhum
 modelo com esse nome. Os estados que o motor distingue são:
@@ -105,8 +111,9 @@ O desenho é feito por **software próprio**, sem GPU nem bibliotecas 3D
 (`pillow` para rasterizar):
 
 1. leitura do ficheiro: STL (binário e ASCII), 3MF (ZIP + XML, com as
-transformações e unidades convertidas para milímetros) ou OBJ (faces
-convertidas em triângulos);
+transformações e unidades convertidas para milímetros, incluindo os projetos do
+Bambu Studio/OrcaSlicer que guardam cada peça numa parte `.model` separada) ou
+OBJ (faces convertidas em triângulos);
 2. normalização dos vértices para a origem;
 3. medição da peça para a enquadrar na vista;
 4. rotação (arrasto) e zoom (roda do rato ou cursor), com projeção em perspetiva;

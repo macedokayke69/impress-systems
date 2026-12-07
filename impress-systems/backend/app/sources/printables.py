@@ -25,11 +25,14 @@ lido do **nome**, e só se mantêm os formatos que o visualizador abre.
 
 from __future__ import annotations
 
+import unicodedata
+
 from ..models import Model
 from .base import MODEL_KINDS, Source, SourceError, fetch_json, file_kind
 
 GRAPHQL_URL = "https://api.printables.com/graphql/"
 MAX_FILES = 12   # por formato; o modelo pode ter dezenas de ficheiros de que só alguns servem
+MAX_LOOKUP = 40  # resultados pedidos antes de filtrar (a pesquisa também devolve autores)
 
 HEADERS = {"Origin": "https://www.printables.com", "Referer": "https://www.printables.com/"}
 
@@ -47,6 +50,7 @@ query Pesquisar($q: String!, $limit: Int!, $offset: Int!) {
       category { name }
       license { name abbreviation }
       user { id handle }
+      tags { name }
     }
   }
 }
@@ -74,6 +78,40 @@ mutation Ligacao($printId: ID!, $ids: [ID!]!, $ft: DownloadFileTypeEnum!) {
 """
 
 
+def _fold(text: str | None) -> str:
+    """Minúsculas e sem acentos, para comparar termos de pesquisa."""
+    decomposed = unicodedata.normalize("NFKD", (text or "").lower())
+    return "".join(char for char in decomposed if not unicodedata.combining(char))
+
+
+def _tokens(query: str) -> list[str]:
+    return [token for token in _fold(query).split() if token]
+
+
+def _matches(text: str | None, tokens: list[str]) -> bool:
+    folded = _fold(text)
+    return bool(folded) and any(token in folded for token in tokens)
+
+
+def _matches_model(item: dict, tokens: list[str]) -> bool:
+    """Diz se o resultado tem a ver com a pesquisa e não só com o autor.
+
+    `searchPrints2` devolve também modelos de utilizadores cujo nome contém o
+    termo pesquisado (pesquisar `pau` dava o "iphone 19" do utilizador
+    `pau_5455625`). O nome e as etiquetas do modelo passam a ser o critério;
+    quando o autor também não corresponde, o resultado é mantido (veio da
+    descrição).
+    """
+    if not tokens:
+        return True
+    if _matches(item.get("name"), tokens):
+        return True
+    if any(_matches((tag or {}).get("name"), tokens) for tag in (item.get("tags") or [])):
+        return True
+    handle = ((item.get("user") or {}).get("handle")) or ""
+    return not _matches(handle, tokens)
+
+
 class Printables(Source):
     key = "printables"
     label = "Printables"
@@ -89,13 +127,18 @@ class Printables(Source):
         return data
 
     def search(self, query: str, limit: int) -> list[Model]:
+        # Pede alguns resultados a mais do que o pedido: parte deles aparece só
+        # por causa do nome do autor e é descartada a seguir.
+        wanted = min(max(limit, 1) * 2, MAX_LOOKUP)
         data = self._graphql(
-            SEARCH_QUERY, {"q": query, "limit": limit, "offset": 0}
+            SEARCH_QUERY, {"q": query, "limit": wanted, "offset": 0}
         )
 
         items = (((data.get("data") or {}).get("searchPrints2") or {}).get("items")) or []
 
+        tokens = _tokens(query)
         results: list[Model] = []
+        authors_only: list[Model] = []
         for item in items:
             print_id = str(item.get("id") or "")
             if not print_id:
@@ -104,7 +147,7 @@ class Printables(Source):
             user = item.get("user") or {}
             handle = user.get("handle")
             license_info = item.get("license") or {}
-            results.append(
+            model = (
                 Model(
                     source=self.key,
                     id=print_id,
@@ -119,7 +162,14 @@ class Printables(Source):
                     category=(item.get("category") or {}).get("name"),
                 )
             )
-        return results
+            if _matches_model(item, tokens):
+                results.append(model)
+            else:
+                authors_only.append(model)
+
+        # Quando o termo pesquisado é o nome de um utilizador, nada corresponde
+        # ao modelo em si: nesse caso os resultados não são descartados.
+        return (results or authors_only)[:limit]
 
     def files(self, model_id: str) -> list[dict]:
         """Lista os STL do modelo e resolve o URL assinado de cada um."""
