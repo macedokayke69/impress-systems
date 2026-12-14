@@ -9,7 +9,6 @@ from concurrent.futures import ThreadPoolExecutor
 from .config import settings
 from .models import Model
 from .sources import SOURCES, Source, SourceError, resolve_sources
-from .sources.base import pick_download_files
 
 # Cache em memória das pesquisas: (termo, limite, fontes) -> (instante, resposta).
 # Repetir a mesma pesquisa fica instantâneo e poupa os limites de cada serviço.
@@ -147,13 +146,10 @@ def files_for(source_key: str, model_id: str, *, limit: int = 6) -> list[dict]:
     if source is None:
         raise SourceError(f"Fonte desconhecida: {source_key or '(vazia)'}")
 
-    files = pick_download_files(source.files(str(model_id)), limit)
+    files = source.files(str(model_id))
     if not files:
-        raise SourceError(
-            "Este modelo não tem ficheiros num formato que a aplicação abra "
-            "(STL, 3MF ou OBJ)."
-        )
-    return files
+        raise SourceError("Este modelo não tem ficheiros para descarregar.")
+    return files[:limit]
 
 
 def resolve_url(reference: str) -> dict:

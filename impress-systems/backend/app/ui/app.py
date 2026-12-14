@@ -14,7 +14,9 @@ isso a aplicação corre como um único processo, sem servidor à parte.
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 # Permite abrir este ficheiro diretamente (`python app/ui/app.py`).
 if __package__ in (None, ""):
@@ -93,8 +95,15 @@ def _delta(event) -> tuple[float, float]:
 
 
 def _scroll_delta(event) -> float:
-    """Deslocamento vertical da roda do rato (o nome do campo variou na API)."""
-    for name in ("scroll_delta_y", "scroll_dy", "delta_y", "scrollDeltaY"):
+    """Deslocamento vertical da roda do rato."""
+    delta = getattr(event, "scroll_delta", None)
+    if delta is not None:
+        y = getattr(delta, "y", None)
+        if y is not None:
+            return float(y)
+        if isinstance(delta, (tuple, list)) and len(delta) >= 2:
+            return float(delta[1])
+    for name in ("scroll_delta_y", "scroll_dy", "delta_y"):
         value = getattr(event, name, None)
         if value is not None:
             return float(value)
@@ -199,6 +208,25 @@ class ImpressApp:
         )
         self.link_panel = ft.Container(visible=False)
 
+        # --- descarregar qualquer ficheiro por ligação ---
+        self.file_url_field = ft.TextField(
+            hint_text="https://…/ficheiro.stl",
+            expand=True,
+            color=TEXT,
+            text_size=12,
+            border={
+                ft.ControlState.DEFAULT: ft.OutlineInputBorder(side=ft.BorderSide(1, BORDER)),
+                ft.ControlState.FOCUSED: ft.OutlineInputBorder(side=ft.BorderSide(1, ACCENT_DARK)),
+            },
+            on_submit=self.on_download_file,
+        )
+        self.file_download_button = ft.FilledButton(
+            content="Descarregar", icon=ft.Icons.FILE_DOWNLOAD, on_click=self.on_download_file
+        )
+        self.file_download_progress = ft.ProgressRing(
+            width=16, height=16, stroke_width=2, color=ACCENT, visible=False
+        )
+
         # --- visualizador ---
         self.mesh = None
         self.view = View()
@@ -251,16 +279,6 @@ class ImpressApp:
             active_color=ACCENT,
             on_change=self.on_wireframe,
         )
-        self.zoom = ft.Slider(
-            min=0.4,
-            max=2.5,
-            value=1.0,
-            divisions=21,
-            active_color=ACCENT,
-            thumb_color=ACCENT,
-            expand=True,
-            on_change=self.on_zoom,
-        )
         self.zoom_label = ft.Text("100%", size=11, color=MUTED, width=44)
 
         self.body = ft.Container(expand=True)
@@ -273,12 +291,13 @@ class ImpressApp:
     # ---------- montagem ----------
 
     def start(self) -> None:
+        sidebar = self._sidebar()
         self._select_tab_style("all")
         self._set_nav(0)
         self.body.content = self.search_page
         self.page.add(
             ft.Row(
-                controls=[self._sidebar(), self.body],
+                controls=[sidebar, self.body],
                 expand=True,
                 spacing=0,
             )
@@ -449,6 +468,37 @@ class ImpressApp:
                         ],
                     ),
                     self.link_panel,
+                    ft.Row(
+                        spacing=10,
+                        controls=[
+                            ft.Text("Descarregar ficheiro:", size=10, color=MUTED),
+                            ft.Container(
+                                bgcolor=SURFACE,
+                                border=ft.Border.all(1, BORDER),
+                                border_radius=12,
+                                padding=6,
+                                expand=True,
+                                content=ft.Row(
+                                    spacing=8,
+                                    controls=[
+                                        ft.Container(
+                                            width=28,
+                                            height=28,
+                                            border_radius=8,
+                                            bgcolor=SURFACE_2,
+                                            alignment=ft.Alignment.CENTER,
+                                            content=ft.Icon(
+                                                ft.Icons.FILE_DOWNLOAD, size=15, color=MUTED
+                                            ),
+                                        ),
+                                        self.file_url_field,
+                                        self.file_download_button,
+                                        self.file_download_progress,
+                                    ],
+                                ),
+                            ),
+                        ],
+                    ),
                     self.grid,
                     self.empty,
                 ],
@@ -468,32 +518,6 @@ class ImpressApp:
                 ),
                 self.wireframe,
             ],
-        )
-
-        zoom_bar = ft.Container(
-            bgcolor=SURFACE,
-            border=ft.Border.all(1, BORDER),
-            border_radius=12,
-            padding=6,
-            content=ft.Row(
-                spacing=4,
-                controls=[
-                    ft.IconButton(
-                        icon=ft.Icons.REMOVE,
-                        tooltip="Reduzir",
-                        data=-1,
-                        on_click=self.on_zoom_step,
-                    ),
-                    self.zoom,
-                    ft.IconButton(
-                        icon=ft.Icons.ADD,
-                        tooltip="Ampliar",
-                        data=1,
-                        on_click=self.on_zoom_step,
-                    ),
-                    self.zoom_label,
-                ],
-            ),
         )
 
         return ft.Container(
@@ -529,7 +553,13 @@ class ImpressApp:
                                 spacing=12,
                                 expand=True,
                                 controls=[
-                                    zoom_bar,
+                                    ft.Row(
+                                        spacing=8,
+                                        controls=[
+                                            ft.Text("Zoom", size=10, color=MUTED),
+                                            self.zoom_label,
+                                        ],
+                                    ),
                                     ft.Container(
                                         bgcolor=SURFACE,
                                         border=ft.Border.all(1, BORDER),
@@ -796,7 +826,7 @@ class ImpressApp:
             return f"A API da {source.label} não dá acesso aos ficheiros."
         if not source.configured():
             return f"Falta a chave de API da {source.label} (.env)."
-        return "Descarregar modelo (STL, 3MF ou OBJ)"
+        return "Descarregar os ficheiros do modelo"
 
     def _card(self, model: dict, label: str) -> ft.Control:
         color = SOURCE_COLOR.get(model["source"], MUTED)
@@ -894,6 +924,46 @@ class ImpressApp:
             await self.launcher.launch_url(url)
 
     # ---------- descarregamento ----------
+
+    async def on_download_file(self, event=None) -> None:
+        """Descarrega um ficheiro a partir de uma ligação direta (qualquer tipo)."""
+        url = (self.file_url_field.value or "").strip()
+        if not url:
+            self._notify("Cola a ligação direta do ficheiro.")
+            return
+        if not (url.startswith("http://") or url.startswith("https://")):
+            self._notify("A ligação tem de começar por http:// ou https://.")
+            return
+
+        parsed = urlparse(url)
+        name = unquote(os.path.basename(parsed.path) or "")
+        if not name or "/" in name:
+            name = "ficheiro"
+
+        self.file_download_button.disabled = True
+        self.file_download_progress.visible = True
+        self.page.update()
+        try:
+            path = await asyncio.to_thread(download, url, name)
+        except Exception as error:
+            self.file_download_button.disabled = False
+            self.file_download_progress.visible = False
+            self.page.update()
+            self._notify(f"Não foi possível descarregar: {error}")
+            return
+
+        self.file_download_button.disabled = False
+        self.file_download_progress.visible = False
+        self.file_url_field.value = ""
+        self.page.update()
+        self._notify(f"Ficheiro guardado em {path}")
+
+        ext = path.suffix.lower().lstrip(".")
+        if ext in EXTENSIONS:
+            await self._open_file(str(path), None, path.name)
+            self.body.content = self.viewer_page
+            self._set_nav(1)
+            self.page.update()
 
     def _reset_download_ui(self) -> None:
         self.downloading = False
@@ -1212,7 +1282,6 @@ class ImpressApp:
     def _show_mesh(self, mesh) -> None:
         self.mesh = mesh
         self.view = View()
-        self.zoom.value = 1.0
         self.zoom_label.value = "100%"
         self._describe()
         self._redraw("final")
@@ -1276,14 +1345,8 @@ class ImpressApp:
     def _apply_zoom(self, value: float, quality: str = "final") -> None:
         value = max(0.4, min(2.5, value))
         self.view.zoom = value
-        self.zoom.value = value
         self.zoom_label.value = f"{value * 100:.0f}%"
         self._redraw(quality)
-
-    async def on_zoom(self, event) -> None:
-        if self.mesh is None:
-            return
-        self._apply_zoom(float(self.zoom.value or 1.0))
 
     async def on_wireframe(self, event) -> None:
         self.view.wireframe = bool(self.wireframe.value)
