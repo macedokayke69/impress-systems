@@ -11,9 +11,9 @@ A interface é uma **aplicação desktop em Flet** com duas vistas:
   ficheiros 3D** diretamente para a pasta de transferências. Aceita também a
   **ligação** de um modelo da MakerWorld e apresenta os seus perfis de impressão
   (peso e tempo estimado).
-- **Visualizador 3D** — abre **STL, 3MF e OBJ**, roda e amplia a peça, com as
-  dimensões, o volume e o número de triângulos. Os modelos descarregados abrem
-  aqui automaticamente.
+- **Visualizador 3D** — abre um ou vários ficheiros **STL, 3MF e OBJ**, roda e
+  amplia a peça, com as dimensões, o volume e o número de triângulos. Os modelos
+  descarregados abrem aqui automaticamente.
 
 ## Como correr
 
@@ -110,10 +110,10 @@ descarregamento — nesse caso a página do modelo abre no browser.
 O desenho é feito por **software próprio**, sem GPU nem bibliotecas 3D
 (`pillow` para rasterizar):
 
-1. leitura do ficheiro: STL (binário e ASCII), 3MF (ZIP + XML, com as
-transformações e unidades convertidas para milímetros, incluindo os projetos do
-Bambu Studio/OrcaSlicer que guardam cada peça numa parte `.model` separada) ou
-OBJ (faces convertidas em triângulos);
+1. seleção de um ou vários ficheiros e leitura: STL (binário e ASCII), 3MF (ZIP
+   + XML, com as transformações e unidades convertidas para milímetros,
+   incluindo os projetos do Bambu Studio/OrcaSlicer que guardam cada peça numa
+   parte `.model` separada) ou OBJ (faces convertidas em triângulos);
 2. normalização dos vértices para a origem;
 3. medição da peça para a enquadrar na vista;
 4. rotação (arrasto) e zoom (roda do rato ou cursor), com projeção em perspetiva;

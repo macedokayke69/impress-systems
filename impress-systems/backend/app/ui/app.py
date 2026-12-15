@@ -14,9 +14,7 @@ isso a aplicação corre como um único processo, sem servidor à parte.
 from __future__ import annotations
 
 import asyncio
-import os
 from pathlib import Path
-from urllib.parse import unquote, urlparse
 
 # Permite abrir este ficheiro diretamente (`python app/ui/app.py`).
 if __package__ in (None, ""):
@@ -33,6 +31,7 @@ from ..search import files_for, resolve_url, search_all
 from ..sources import SOURCES, SourceError
 from ..viewer import (
     EXTENSIONS,
+    Mesh,
     ModelError,
     View,
     load_model,
@@ -208,27 +207,9 @@ class ImpressApp:
         )
         self.link_panel = ft.Container(visible=False)
 
-        # --- descarregar qualquer ficheiro por ligação ---
-        self.file_url_field = ft.TextField(
-            hint_text="https://…/ficheiro.stl",
-            expand=True,
-            color=TEXT,
-            text_size=12,
-            border={
-                ft.ControlState.DEFAULT: ft.OutlineInputBorder(side=ft.BorderSide(1, BORDER)),
-                ft.ControlState.FOCUSED: ft.OutlineInputBorder(side=ft.BorderSide(1, ACCENT_DARK)),
-            },
-            on_submit=self.on_download_file,
-        )
-        self.file_download_button = ft.FilledButton(
-            content="Descarregar", icon=ft.Icons.FILE_DOWNLOAD, on_click=self.on_download_file
-        )
-        self.file_download_progress = ft.ProgressRing(
-            width=16, height=16, stroke_width=2, color=ACCENT, visible=False
-        )
-
         # --- visualizador ---
         self.mesh = None
+        self.open_models: list[Mesh] = []
         self.view = View()
         self.canvas_placeholder = ft.Column(
             spacing=10,
@@ -253,8 +234,7 @@ class ImpressApp:
             ],
         )
         self.canvas = ft.Container(
-            width=VIEWER_SIZE,
-            height=VIEWER_SIZE,
+            expand=True,
             bgcolor=SURFACE,
             border=ft.Border.all(1, BORDER),
             border_radius=16,
@@ -273,6 +253,14 @@ class ImpressApp:
             content=ft.Row(spacing=8, controls=[_dot(ACCENT), self.dims_text]),
         )
         self.viewer_info = ft.Text("Nenhum modelo carregado.", size=11, color=MUTED)
+        self.model_selector = ft.Dropdown(
+            visible=False,
+            width=360,
+            text_size=11,
+            border_color=BORDER,
+            focused_border_color=ACCENT_DARK,
+            on_select=self.on_select_model,
+        )
         self.wireframe = ft.Switch(
             label="Arame",
             value=False,
@@ -468,37 +456,6 @@ class ImpressApp:
                         ],
                     ),
                     self.link_panel,
-                    ft.Row(
-                        spacing=10,
-                        controls=[
-                            ft.Text("Descarregar ficheiro:", size=10, color=MUTED),
-                            ft.Container(
-                                bgcolor=SURFACE,
-                                border=ft.Border.all(1, BORDER),
-                                border_radius=12,
-                                padding=6,
-                                expand=True,
-                                content=ft.Row(
-                                    spacing=8,
-                                    controls=[
-                                        ft.Container(
-                                            width=28,
-                                            height=28,
-                                            border_radius=8,
-                                            bgcolor=SURFACE_2,
-                                            alignment=ft.Alignment.CENTER,
-                                            content=ft.Icon(
-                                                ft.Icons.FILE_DOWNLOAD, size=15, color=MUTED
-                                            ),
-                                        ),
-                                        self.file_url_field,
-                                        self.file_download_button,
-                                        self.file_download_progress,
-                                    ],
-                                ),
-                            ),
-                        ],
-                    ),
                     self.grid,
                     self.empty,
                 ],
@@ -536,62 +493,67 @@ class ImpressApp:
                     toolbar,
                     ft.Row(
                         spacing=18,
-                        vertical_alignment=ft.CrossAxisAlignment.START,
+                        expand=True,
                         controls=[
                             ft.GestureDetector(
+                                expand=True,
                                 drag_interval=35,
                                 on_pan_update=self.on_drag,
                                 on_pan_end=self.on_drag_end,
                                 on_scroll=self.on_scroll,
                                 content=ft.Stack(
-                                    width=VIEWER_SIZE,
-                                    height=VIEWER_SIZE,
+                                    expand=True,
                                     controls=[self.canvas, self.dims_overlay],
                                 ),
-                            ),
-                            ft.Column(
-                                spacing=12,
+                            )
+                        ],
+                    ),
+                    ft.Row(
+                        spacing=12,
+                        controls=[
+                            ft.Container(
                                 expand=True,
-                                controls=[
-                                    ft.Row(
-                                        spacing=8,
-                                        controls=[
-                                            ft.Text("Zoom", size=10, color=MUTED),
-                                            self.zoom_label,
-                                        ],
-                                    ),
-                                    ft.Container(
-                                        bgcolor=SURFACE,
-                                        border=ft.Border.all(1, BORDER),
-                                        border_radius=12,
-                                        padding=12,
-                                        content=ft.Column(
-                                            spacing=6,
-                                            controls=[
-                                                ft.Text("Modelo", size=10, color=ACCENT),
-                                                self.viewer_info,
-                                            ],
+                                bgcolor=SURFACE,
+                                border=ft.Border.all(1, BORDER),
+                                border_radius=12,
+                                padding=12,
+                                content=ft.Column(
+                                    spacing=6,
+                                    controls=[
+                                        ft.Text("Modelo", size=10, color=ACCENT),
+                                        self.viewer_info,
+                                        self.model_selector,
+                                    ],
+                                ),
+                            ),
+                            ft.Container(
+                                expand=True,
+                                bgcolor=SURFACE,
+                                border=ft.Border.all(1, BORDER),
+                                border_radius=12,
+                                padding=12,
+                                content=ft.Column(
+                                    spacing=4,
+                                    controls=[
+                                        ft.Text("Como usar", size=10, color=ACCENT),
+                                        ft.Text(
+                                            "Arrasta para rodar · roda do rato para ampliar · "
+                                            "«Arame» mostra a malha.",
+                                            size=11,
+                                            color=MUTED,
                                         ),
-                                    ),
-                                    ft.Container(
-                                        bgcolor=SURFACE,
-                                        border=ft.Border.all(1, BORDER),
-                                        border_radius=12,
-                                        padding=12,
-                                        content=ft.Column(
-                                            spacing=4,
-                                            controls=[
-                                                ft.Text("Como usar", size=10, color=ACCENT),
-                                                ft.Text(
-                                                    "Arrasta para rodar · roda do rato para ampliar · "
-                                                    "«Arame» mostra a malha.",
-                                                    size=11,
-                                                    color=MUTED,
-                                                ),
-                                            ],
-                                        ),
-                                    ),
-                                ],
+                                    ],
+                                ),
+                            ),
+                            ft.Container(
+                                padding=12,
+                                content=ft.Row(
+                                    spacing=8,
+                                    controls=[
+                                        ft.Text("Zoom", size=10, color=MUTED),
+                                        self.zoom_label,
+                                    ],
+                                ),
                             ),
                         ],
                     ),
@@ -925,44 +887,6 @@ class ImpressApp:
 
     # ---------- descarregamento ----------
 
-    async def on_download_file(self, event=None) -> None:
-        """Descarrega um ficheiro a partir de uma ligação direta (qualquer tipo)."""
-        url = (self.file_url_field.value or "").strip()
-        if not url:
-            self._notify("Cola a ligação direta do ficheiro.")
-            return
-        if not (url.startswith("http://") or url.startswith("https://")):
-            self._notify("A ligação tem de começar por http:// ou https://.")
-            return
-
-        parsed = urlparse(url)
-        name = unquote(os.path.basename(parsed.path) or "")
-        if not name or "/" in name:
-            name = "ficheiro"
-
-        self.file_download_button.disabled = True
-        self.file_download_progress.visible = True
-        self.page.update()
-        try:
-            path = await asyncio.to_thread(download, url, name)
-        except Exception as error:
-            self.file_download_button.disabled = False
-            self.file_download_progress.visible = False
-            self.page.update()
-            self._notify(f"Não foi possível descarregar: {error}")
-            return
-
-        self.file_download_button.disabled = False
-        self.file_download_progress.visible = False
-        self.file_url_field.value = ""
-        self.page.update()
-        self._notify(f"Ficheiro guardado em {path}")
-
-        ext = path.suffix.lower().lstrip(".")
-        if ext in EXTENSIONS:
-            await self._open_file(str(path), None, path.name)
-            self.body.content = self.viewer_page
-            self._set_nav(1)
             self.page.update()
 
     def _reset_download_ui(self) -> None:
@@ -1242,7 +1166,7 @@ class ImpressApp:
                 dialog_title="Abrir modelo 3D",
                 file_type=ft.FilePickerFileType.CUSTOM,
                 allowed_extensions=list(EXTENSIONS),
-                allow_multiple=False,
+                allow_multiple=True,
                 with_data=True,
             )
         except Exception as error:
@@ -1253,11 +1177,16 @@ class ImpressApp:
 
         if not files:
             return
-        chosen = files[0]
-        await self._open_file(chosen.path, getattr(chosen, "bytes", None), chosen.name)
+        first_new_model = len(self.open_models)
+        for chosen in files:
+            await self._open_file(
+                chosen.path, getattr(chosen, "bytes", None), chosen.name, show=False
+            )
+        if len(self.open_models) > first_new_model:
+            self._show_mesh(self.open_models[first_new_model], first_new_model)
 
     async def _open_file(
-        self, path: str | None, data: bytes | None, name: str
+        self, path: str | None, data: bytes | None, name: str, *, show: bool = True
     ) -> None:
         """Lê um modelo 3D (do disco ou dos bytes do seletor) e desenha-o."""
         try:
@@ -1277,15 +1206,33 @@ class ImpressApp:
             self._notify(f"Erro ao abrir “{name}”: {error}")
             return
 
-        self._show_mesh(mesh)
+        self.open_models.append(mesh)
+        if show:
+            self._show_mesh(mesh, len(self.open_models) - 1)
 
-    def _show_mesh(self, mesh) -> None:
+    def _show_mesh(self, mesh, model_index: int | None = None) -> None:
+        if model_index is None:
+            model_index = len(self.open_models) - 1
         self.mesh = mesh
+        self.model_selector.options = [
+            ft.DropdownOption(key=str(index), text=model.name)
+            for index, model in enumerate(self.open_models)
+        ]
+        self.model_selector.value = str(model_index) if self.open_models else None
+        self.model_selector.visible = len(self.open_models) > 1
         self.view = View()
         self.zoom_label.value = "100%"
         self._describe()
         self._redraw("final")
         self.page.update()
+
+    def on_select_model(self, event) -> None:
+        value = getattr(event.control, "value", None)
+        if value is None:
+            return
+        index = int(value)
+        if 0 <= index < len(self.open_models):
+            self._show_mesh(self.open_models[index], index)
 
     def _describe(self) -> None:
         mesh = self.mesh
@@ -1307,8 +1254,7 @@ class ImpressApp:
         image = render(self.mesh, self.view, size=size, quality=quality)
         self.canvas.content = ft.Image(
             src=to_png(image),
-            width=VIEWER_SIZE,
-            height=VIEWER_SIZE,
+            expand=True,
             fit=ft.BoxFit.CONTAIN,
             border_radius=16,
         )
