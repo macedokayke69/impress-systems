@@ -65,8 +65,9 @@ SOURCE_COLOR = {
     "cults3d": "#f87171",
 }
 
-VIEWER_SIZE = 520
-DRAG_SIZE = 380          # menor durante o arrasto, para responder depressa
+VIEWER_SIZE = (1000, 480)  # tamanho inicial até o canvas ser medido
+VIEWER_MAX_SIDE = 1100     # lado maior do desenho final, em pixels
+DRAG_SIZE = 680            # lado maior durante o arrasto, para responder depressa
 MAX_FILE_DOWNLOADS = 6   # por modelo, para não encher o disco por engano
 
 
@@ -211,6 +212,12 @@ class ImpressApp:
         self.mesh = None
         self.open_models: list[Mesh] = []
         self.view = View()
+        self.viewport_width, self.viewport_height = (
+            float(VIEWER_SIZE[0]),
+            float(VIEWER_SIZE[1]),
+        )
+        self._final_task: asyncio.Task | None = None
+        self._redraw_seq = 0
         self.canvas_placeholder = ft.Column(
             spacing=10,
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
@@ -233,13 +240,20 @@ class ImpressApp:
                 ),
             ],
         )
+        self.canvas_placeholder = ft.Container(
+            alignment=ft.Alignment.CENTER,
+            content=self.canvas_placeholder,
+        )
+        # Sem `alignment`: o conteúdo recebe as restrições todas do canvas e
+        # a imagem ocupa a área inteira (o placeholder centra-se por dentro).
         self.canvas = ft.Container(
-            expand=True,
             bgcolor=SURFACE,
             border=ft.Border.all(1, BORDER),
             border_radius=16,
-            alignment=ft.Alignment.CENTER,
+            clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
             content=self.canvas_placeholder,
+            on_size_change=self.on_canvas_resize,
+            size_change_interval=100,
         )
         self.dims_text = ft.Text("", size=10, color=TEXT)
         self.dims_overlay = ft.Container(
@@ -502,7 +516,7 @@ class ImpressApp:
                                 on_pan_end=self.on_drag_end,
                                 on_scroll=self.on_scroll,
                                 content=ft.Stack(
-                                    expand=True,
+                                    fit=ft.StackFit.EXPAND,
                                     controls=[self.canvas, self.dims_overlay],
                                 ),
                             )
@@ -1247,19 +1261,85 @@ class ImpressApp:
         )
         self.dims_overlay.visible = True
 
+    def on_canvas_resize(self, event) -> None:
+        """Guarda o tamanho real da área do visualizador e redesenha nela."""
+        width = float(getattr(event, "width", 0) or 0)
+        height = float(getattr(event, "height", 0) or 0)
+        if width < 2 or height < 2:
+            return
+        if (
+            abs(width - self.viewport_width) < 2
+            and abs(height - self.viewport_height) < 2
+        ):
+            return
+        self.viewport_width, self.viewport_height = width, height
+        if self.mesh is not None:
+            self._redraw("final")
+
+    def _render_size(self, quality: str) -> tuple[int, int]:
+        """Tamanho da imagem com o formato da área do visualizador."""
+        width = max(1.0, self.viewport_width)
+        height = max(1.0, self.viewport_height)
+        longer = max(width, height)
+        limit = VIEWER_MAX_SIDE if quality == "final" else DRAG_SIZE
+        factor = min(1.0, limit / longer)
+        return max(1, round(width * factor)), max(1, round(height * factor))
+
     def _redraw(self, quality: str) -> None:
+        """Desenha o modelo na área do visualizador.
+
+        `fast` é leve e corre já, para acompanhar o arrasto. `final` corre numa
+        thread: modelos com dezenas de milhar de triângulos levam ~1 s a
+        desenhar e a janela não pode ficar parada.
+        """
         if self.mesh is None:
             return
-        size = VIEWER_SIZE if quality == "final" else DRAG_SIZE
-        image = render(self.mesh, self.view, size=size, quality=quality)
+        self._redraw_seq += 1
+        seq = self._redraw_seq
+        mesh = self.mesh
+        view = View(
+            yaw=self.view.yaw,
+            pitch=self.view.pitch,
+            zoom=self.view.zoom,
+            wireframe=self.view.wireframe,
+        )
+        size = self._render_size(quality)
+
+        if quality == "fast":
+            self._apply_render(seq, render(mesh, view, size=size, quality="fast"))
+            return
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is None:
+            self._apply_render(seq, render(mesh, view, size=size, quality="final"))
+            return
+        loop.create_task(self._render_final(seq, mesh, view, size))
+
+    async def _render_final(self, seq, mesh, view, size) -> None:
+        try:
+            image = await asyncio.to_thread(
+                render, mesh, view, size=size, quality="final"
+            )
+        except Exception:
+            return
+        self._apply_render(seq, image)
+
+    def _apply_render(self, seq, image) -> None:
+        if seq != self._redraw_seq or self.mesh is None:
+            return  # já há um desenho mais recente
         self.canvas.content = ft.Image(
             src=to_png(image),
             expand=True,
-            fit=ft.BoxFit.CONTAIN,
-            border_radius=16,
+            fit=ft.BoxFit.FILL,
         )
         self.canvas_placeholder.visible = False
-        self.page.update()
+        try:
+            self.page.update()
+        except Exception:  # janela fechada durante o desenho
+            pass
 
     async def on_drag(self, event) -> None:
         if self.mesh is None:
@@ -1283,6 +1363,21 @@ class ImpressApp:
             return
         factor = 1.1 if delta > 0 else 1 / 1.1
         self._apply_zoom(self.view.zoom * factor, quality="fast")
+        self._schedule_final()
+
+    def _schedule_final(self) -> None:
+        """Redesenha em qualidade final pouco depois da última roda do rato."""
+        if self._final_task is not None and not self._final_task.done():
+            self._final_task.cancel()
+        self._final_task = asyncio.get_running_loop().create_task(self._delayed_final())
+
+    async def _delayed_final(self) -> None:
+        try:
+            await asyncio.sleep(0.25)
+        except asyncio.CancelledError:
+            return
+        if self.mesh is not None:
+            self._redraw("final")
 
     async def on_zoom_step(self, event) -> None:
         step = int(getattr(event.control, "data", 0) or 0)

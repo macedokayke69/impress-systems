@@ -1,0 +1,13 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Impress Systems",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/impress-systems/backend/run.py",
+            "cwd": "${workspaceFolder}/impress-systems/backend",
+            "console": "integratedTerminal"
+        }
+    ]
+}

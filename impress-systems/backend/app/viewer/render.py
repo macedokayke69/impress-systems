@@ -34,17 +34,24 @@ CAMERA_DISTANCE = 3.0
 LIGHT = (-0.45, -0.7, 0.55)   # direção da luz, no espaço da câmara
 
 
+FILL = 0.92   # fração da largura ou altura ocupada pela peça no enquadramento
+
+
 def render(
     mesh: Mesh,
     view: View,
     *,
-    size: int = 560,
+    size: int | tuple[int, int] = 560,
     quality: str = "final",
     background: Color = (14, 17, 23),
     base_color: Color = (94, 234, 212),
     max_triangles: int | None = None,
 ) -> Image.Image:
     """Desenha o modelo e devolve a imagem.
+
+    `size` pode ser um lado (imagem quadrada) ou `(largura, altura)`, para a
+    imagem acompanhar a área do visualizador. A peça é enquadrada e centrada
+    na imagem toda, com perspetiva incluída.
 
     `quality="fast"` usa menos triângulos e não faz suavização: serve para
     arrastar. `quality="final"` desenha tudo em resolução dupla e reduz, o que
@@ -55,12 +62,20 @@ def render(
     if total == 0:
         raise ValueError("O modelo não tem triângulos.")
 
+    if isinstance(size, (tuple, list)):
+        out_width, out_height = int(size[0]), int(size[1])
+    else:
+        out_width = out_height = int(size)
+    out_width = max(1, out_width)
+    out_height = max(1, out_height)
+
     if max_triangles is None:
         max_triangles = 6000 if quality == "fast" else 200_000
     step = max(1, math.ceil(total / max_triangles))
 
     supersample = 2 if quality == "final" else 1
-    width = height = size * supersample
+    width = out_width * supersample
+    height = out_height * supersample
     image = Image.new("RGB", (width, height), background)
     draw = ImageDraw.Draw(image)
 
@@ -68,17 +83,15 @@ def render(
     pitch = math.radians(view.pitch)
     cy, sy = math.cos(yaw), math.sin(yaw)
     cp, sp = math.cos(pitch), math.sin(pitch)
-
-    # Enquadramento: mede a extensão real da peça já rodada (uma esfera e um
-    # cubo do mesmo tamanho não precisam da mesma escala) e ocupa ~90% da área.
-    reach = _screen_reach(vertices, total, cy, sy, cp, sp)
-    scale = 0.45 * width / reach * view.zoom if reach > 0 else width
-    half = width / 2
     light_x, light_y, light_z = LIGHT
     light_len = math.sqrt(light_x**2 + light_y**2 + light_z**2)
     light_x, light_y, light_z = light_x / light_len, light_y / light_len, light_z / light_len
 
+    # 1.ª passagem: roda e projeta cada triângulo (escala 1, ainda sem
+    # enquadramento) e mede a caixa que a peça ocupa no ecrã.
     faces: list[tuple[float, list[tuple[float, float]], int]] = []
+    min_x = min_y = math.inf
+    max_x = max_y = -math.inf
 
     for triangle_index in range(0, total, step):
         offset = triangle_index * 9
@@ -100,13 +113,23 @@ def render(
             distance = CAMERA_DISTANCE - ry
             if distance < 0.35:  # atrás da câmara
                 break
-            factor = scale * CAMERA_DISTANCE / distance
-            projected.append((half + rx * factor, half - rz * factor))
+            factor = CAMERA_DISTANCE / distance
+            projected.append((rx * factor, rz * factor))
             points.append((rx, ry, rz))
             depth_sum += ry
 
         if len(projected) != 3:
             continue
+
+        for px, pz in projected:
+            if px < min_x:
+                min_x = px
+            if px > max_x:
+                max_x = px
+            if pz < min_y:
+                min_y = pz
+            if pz > max_y:
+                max_y = pz
 
         # normal no espaço da câmara, para o sombreado
         (ax, ay, az), (bx, by, bz), (cx3, cy3, cz3) = points
@@ -118,43 +141,38 @@ def render(
 
         faces.append((depth_sum / 3, projected, _shade_color(base_color, shade)))
 
+    if not faces:
+        if supersample > 1:
+            image = image.resize((out_width, out_height), Image.LANCZOS)
+        return image
+
+    # Enquadramento: a peça ocupa FILL da largura ou da altura disponível
+    # (a que for mais apertada) e fica centrada na área toda.
+    span_x = max(max_x - min_x, 1e-6)
+    span_y = max(max_y - min_y, 1e-6)
+    scale = FILL * min(width / span_x, height / span_y) * view.zoom
+    mid_x = (min_x + max_x) / 2
+    mid_y = (min_y + max_y) / 2
+    half_width = width / 2
+    half_height = height / 2
+
     # algoritmo do pintor: primeiro o que está mais longe
     faces.sort(key=lambda face: face[0], reverse=True)
 
-    for _, points, color in faces:
+    for _, projected, color in faces:
+        screen = [
+            (half_width + (px - mid_x) * scale, half_height - (pz - mid_y) * scale)
+            for px, pz in projected
+        ]
         if view.wireframe:
-            draw.polygon(points, outline=color)
+            draw.polygon(screen, outline=color)
         else:
-            draw.polygon(points, fill=color)
+            draw.polygon(screen, fill=color)
 
     if supersample > 1:
-        image = image.resize((size, size), Image.LANCZOS)
+        image = image.resize((out_width, out_height), Image.LANCZOS)
 
     return image
-
-
-def _screen_reach(
-    vertices: tuple[float, ...],
-    total: int,
-    cy: float,
-    sy: float,
-    cp: float,
-    sp: float,
-) -> float:
-    """Maior distância à origem no plano do ecrã, depois de rodar os vértices."""
-    step = max(1, total // 2000)
-    reach = 0.0
-    for triangle_index in range(0, total, step):
-        offset = triangle_index * 9
-        for vertex in range(3):
-            x = vertices[offset + vertex * 3]
-            y = vertices[offset + vertex * 3 + 1]
-            z = vertices[offset + vertex * 3 + 2]
-            rx = x * cy - y * sy
-            ry = x * sy + y * cy
-            ry, rz = ry * cp - z * sp, ry * sp + z * cp
-            reach = max(reach, abs(rx), abs(rz))
-    return reach
 
 
 def _shade_color(base: Color, shade: float) -> Color:
@@ -168,6 +186,7 @@ def _shade_color(base: Color, shade: float) -> Color:
 
 
 def to_png(image: Image.Image) -> bytes:
+    """PNG sem `optimize`: poupa ~80 ms por imagem em modelos densos."""
     buffer = io.BytesIO()
-    image.save(buffer, format="PNG", optimize=True)
+    image.save(buffer, format="PNG", compress_level=3)
     return buffer.getvalue()
